@@ -1,0 +1,262 @@
+#include "cavacore.h"
+#include "log.h"
+#include "render.h"
+#include "widget.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum cava_orientation {
+	CAVA_ORIENT_BOTTOM,
+	CAVA_ORIENT_TOP,
+	CAVA_ORIENT_CENTER,
+};
+
+struct cava_state {
+	struct cava_plan *plan;
+	struct musebg_audio *audio;
+	int bars;
+	int fps;
+	int spf; /* samples fed to cava per frame */
+	int rate;
+	double gap;
+	enum cava_orientation orientation;
+	uint32_t color1;
+	uint32_t color2;
+	double *out;
+	double *chunk;
+	uint64_t cursor;
+	int64_t t0_ms;
+	uint64_t frames_done;
+};
+
+static void color_components(uint32_t rgba, double *r, double *g, double *b, double *a) {
+	*r = ((rgba >> 24) & 0xFF) / 255.0;
+	*g = ((rgba >> 16) & 0xFF) / 255.0;
+	*b = ((rgba >> 8) & 0xFF) / 255.0;
+	*a = (rgba & 0xFF) / 255.0;
+}
+
+static void *cava_create(const struct widget_config *cfg, struct musebg_host *host) {
+	struct cava_state *st = calloc(1, sizeof(*st));
+	if (!st) {
+		return NULL;
+	}
+	st->audio = host ? host->audio : NULL;
+	st->rate = audio_rate(st->audio);
+
+	st->bars = config_prop_int(cfg, "bars", 64);
+	if (st->bars < 1) {
+		st->bars = 1;
+	} else if (st->bars > 512) {
+		st->bars = 512;
+	}
+	st->fps = config_prop_int(cfg, "fps", 60);
+	if (st->fps < 1) {
+		st->fps = 1;
+	} else if (st->fps > 240) {
+		st->fps = 240;
+	}
+	st->spf = st->rate / st->fps;
+	if (st->spf < 1) {
+		st->spf = 1;
+	} else if (st->spf > 4096) {
+		st->spf = 4096;
+	}
+	st->gap = config_prop_double(cfg, "gap", 2.0);
+	if (st->gap < 0.0) {
+		st->gap = 0.0;
+	}
+
+	const char *orientation = config_prop(cfg, "orientation", "bottom");
+	if (strcmp(orientation, "top") == 0) {
+		st->orientation = CAVA_ORIENT_TOP;
+	} else if (strcmp(orientation, "center") == 0) {
+		st->orientation = CAVA_ORIENT_CENTER;
+	} else if (strcmp(orientation, "bottom") == 0) {
+		st->orientation = CAVA_ORIENT_BOTTOM;
+	} else {
+		musebg_log(MUSEBG_LOG_ERROR, "widget '%s': invalid orientation '%s' "
+				"(expected bottom, top or center)", cfg->name, orientation);
+		st->orientation = CAVA_ORIENT_BOTTOM;
+	}
+
+	uint32_t color1 = 0x00FF9CFF;
+	const char *spec = config_prop(cfg, "color", NULL);
+	if (spec && !musebg_parse_color(spec, &color1)) {
+		musebg_log(MUSEBG_LOG_ERROR, "widget '%s': invalid color '%s'",
+				cfg->name, spec);
+		color1 = 0x00FF9CFF;
+	}
+	st->color1 = color1;
+	st->color2 = color1;
+	spec = config_prop(cfg, "color2", NULL);
+	if (spec && !musebg_parse_color(spec, &st->color2)) {
+		musebg_log(MUSEBG_LOG_ERROR, "widget '%s': invalid color2 '%s'",
+				cfg->name, spec);
+		st->color2 = color1;
+	}
+
+	const struct audio_config *ac = host ? host->audio_config : NULL;
+	int autosens = ac ? ac->autosens : 1;
+	double noise = ac ? ac->noise_reduction : 0.77;
+	int low = ac ? ac->low_cutoff : 50;
+	int high = ac ? ac->high_cutoff : 10000;
+	int scaling = ac ? ac->scaling : CAVA_SCALING_LINEAR;
+
+	st->plan = cava_init(st->bars, (unsigned int)st->rate, 1, autosens, noise,
+			low, high, scaling);
+	if (!st->plan) {
+		musebg_log(MUSEBG_LOG_ERROR, "widget '%s': cava_init failed",
+				cfg->name);
+		free(st);
+		return NULL;
+	}
+	if (st->plan->status < 0) {
+		musebg_log(MUSEBG_LOG_ERROR, "widget '%s': cava_init failed: %s",
+				cfg->name, st->plan->error_message);
+		free(st->plan);
+		free(st);
+		return NULL;
+	}
+
+	st->out = calloc((size_t)st->bars, sizeof(double));
+	st->chunk = calloc((size_t)st->spf, sizeof(double));
+	if (!st->out || !st->chunk) {
+		cava_destroy(st->plan);
+		free(st->plan);
+		free(st->out);
+		free(st->chunk);
+		free(st);
+		return NULL;
+	}
+	return st;
+}
+
+static void cava_destroy_state(void *state) {
+	struct cava_state *st = state;
+	if (!st) {
+		return;
+	}
+	if (st->plan) {
+		cava_destroy(st->plan);
+		free(st->plan);
+	}
+	free(st->out);
+	free(st->chunk);
+	free(st);
+}
+
+static void draw_bars(struct cava_state *st, cairo_t *cr, int width, int height) {
+	double W = width;
+	double H = height;
+	if (W <= 0 || H <= 0 || st->bars <= 0) {
+		return;
+	}
+
+	double slot = W / st->bars;
+	double gap = st->gap;
+	if (gap > slot * 0.9) {
+		gap = slot * 0.9;
+	}
+	double bw = slot - gap;
+	if (bw <= 0.0) {
+		return;
+	}
+
+	cairo_pattern_t *pat = NULL;
+	if (st->color1 == st->color2) {
+		cairo_set_source_u32(cr, st->color1);
+	} else {
+		double c1[4], c2[4];
+		color_components(st->color1, &c1[0], &c1[1], &c1[2], &c1[3]);
+		color_components(st->color2, &c2[0], &c2[1], &c2[2], &c2[3]);
+		pat = cairo_pattern_create_linear(0, 0, 0, H);
+		switch (st->orientation) {
+		case CAVA_ORIENT_TOP:
+			cairo_pattern_add_color_stop_rgba(pat, 0.0, c1[0], c1[1], c1[2], c1[3]);
+			cairo_pattern_add_color_stop_rgba(pat, 1.0, c2[0], c2[1], c2[2], c2[3]);
+			break;
+		case CAVA_ORIENT_CENTER:
+			cairo_pattern_add_color_stop_rgba(pat, 0.0, c2[0], c2[1], c2[2], c2[3]);
+			cairo_pattern_add_color_stop_rgba(pat, 0.5, c1[0], c1[1], c1[2], c1[3]);
+			cairo_pattern_add_color_stop_rgba(pat, 1.0, c2[0], c2[1], c2[2], c2[3]);
+			break;
+		case CAVA_ORIENT_BOTTOM:
+		default:
+			/* Base at the bottom uses color1, tips use color2. */
+			cairo_pattern_add_color_stop_rgba(pat, 0.0, c2[0], c2[1], c2[2], c2[3]);
+			cairo_pattern_add_color_stop_rgba(pat, 1.0, c1[0], c1[1], c1[2], c1[3]);
+			break;
+		}
+		cairo_set_source(cr, pat);
+	}
+
+	cairo_new_path(cr);
+	for (int i = 0; i < st->bars; i++) {
+		double v = st->out[i];
+		if (!(v > 0.004)) {
+			continue;
+		}
+		if (v > 1.0) {
+			v = 1.0;
+		}
+		double h = v * H;
+		if (h < 1.0) {
+			h = 1.0;
+		}
+		double x = i * slot + gap / 2.0;
+		double y;
+		switch (st->orientation) {
+		case CAVA_ORIENT_TOP:
+			y = 0.0;
+			break;
+		case CAVA_ORIENT_CENTER:
+			y = (H - h) / 2.0;
+			break;
+		case CAVA_ORIENT_BOTTOM:
+		default:
+			y = H - h;
+			break;
+		}
+		cairo_rectangle(cr, x, y, bw, h);
+	}
+	cairo_fill(cr);
+	if (pat) {
+		cairo_pattern_destroy(pat);
+	}
+}
+
+static void cava_render(void *state, cairo_t *cr, int width, int height,
+		const struct musebg_render_ctx *ctx) {
+	struct cava_state *st = state;
+	if (st->t0_ms == 0 && ctx->mono_ms > 0) {
+		st->t0_ms = ctx->mono_ms;
+	}
+	audio_read(st->audio, &st->cursor, st->chunk, st->spf);
+	cava_execute(st->chunk, st->spf, st->out, st->plan);
+	st->frames_done++;
+	draw_bars(st, cr, width, height);
+}
+
+static int64_t cava_next_timeout(void *state, int64_t mono_ms) {
+	struct cava_state *st = state;
+	if (st->t0_ms == 0) {
+		int64_t fallback = (int64_t)(1000.0 * st->spf / st->rate);
+		return fallback > 0 ? fallback : 16;
+	}
+	int64_t next = st->t0_ms +
+		(int64_t)((st->frames_done * (uint64_t)st->spf * 1000ULL) /
+				(uint64_t)st->rate);
+	int64_t delay = next - mono_ms;
+	return delay < 1 ? 1 : delay;
+}
+
+const struct musebg_widget_ops cava_widget_ops = {
+	.type = "cava",
+	.create = cava_create,
+	.destroy = cava_destroy_state,
+	.render = cava_render,
+	.next_timeout_ms = cava_next_timeout,
+};

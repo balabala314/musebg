@@ -1,0 +1,6 @@
+option(
+	'gdk-pixbuf',
+	type: 'boolean',
+	value: true,
+	description: 'Use gdk-pixbuf to load JPEG and other image formats',
+)
