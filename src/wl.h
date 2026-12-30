@@ -37,6 +37,7 @@ struct layer_surface_callbacks {
 struct layer_surface {
 	struct wl_surface *surface;
 	struct zwlr_layer_surface_v1 *layer_surface;
+	struct wl_callback *frame_cb;
 	void *data;
 	const struct layer_surface_callbacks *callbacks;
 	bool configured;
@@ -60,6 +61,7 @@ bool layer_surface_create(struct layer_surface *ls, struct wl_compositor *compos
 		int32_t margin_right, int32_t margin_bottom, int32_t margin_left,
 		void *data, const struct layer_surface_callbacks *callbacks);
 void layer_surface_ack(struct layer_surface *ls);
+void layer_surface_request_frame(struct layer_surface *ls);
 void layer_surface_destroy(struct layer_surface *ls);
 
 #endif

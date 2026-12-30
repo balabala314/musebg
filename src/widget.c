@@ -228,6 +228,7 @@ bool widget_instance_render(struct widget_instance *wi, struct wl_shm *shm,
 	widget_instance_draw(wi, cr, width, height, &ctx);
 
 	layer_surface_ack(&wi->surface);
+	layer_surface_request_frame(&wi->surface);
 	shm_buffer_commit(buf, wi->surface.surface);
 
 	int64_t timeout = -1;

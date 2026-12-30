@@ -469,6 +469,9 @@ static int compute_timeout(struct musebg_state *state, int64_t now) {
 			if (wi->suppressed && !wi->surface.needs_ack) {
 				continue;
 			}
+			if (wi->surface.frame_cb) {
+				continue;
+			}
 			int64_t rem = wi->deadline_ms - now;
 			if (rem <= 0) {
 				return 0;
@@ -523,7 +526,8 @@ static void update_debug_stats(struct musebg_state *state, int64_t now) {
 				continue;
 			}
 			if ((!wi->suppressed || wi->surface.needs_ack) &&
-					wi->surface.configured && wi->deadline_ms <= now) {
+					wi->surface.configured && !wi->surface.frame_cb &&
+					wi->deadline_ms <= now) {
 				dbg->pending++;
 			}
 		}
@@ -598,7 +602,7 @@ static void process_frame(struct musebg_state *state) {
 					wi->deadline_ms = 0;
 				}
 			}
-			if (wi->deadline_ms <= now) {
+			if (!wi->surface.frame_cb && wi->deadline_ms <= now) {
 				if (!widget_instance_render(wi, state->shm, now, wall)) {
 					wi->deadline_ms = now + 50;
 				} else if (!(wi->ops && wi->ops->is_debug)) {

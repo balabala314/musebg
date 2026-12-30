@@ -265,6 +265,32 @@ bool layer_surface_create(struct layer_surface *ls, struct wl_compositor *compos
 	return true;
 }
 
+static void layer_surface_frame_done(void *data, struct wl_callback *callback,
+		uint32_t time) {
+	(void)time;
+	struct layer_surface *ls = data;
+	wl_callback_destroy(callback);
+	if (ls->frame_cb == callback) {
+		ls->frame_cb = NULL;
+	}
+}
+
+static const struct wl_callback_listener layer_surface_frame_listener = {
+	.done = layer_surface_frame_done,
+};
+
+void layer_surface_request_frame(struct layer_surface *ls) {
+	if (!ls || !ls->surface || ls->frame_cb) {
+		return;
+	}
+	struct wl_callback *cb = wl_surface_frame(ls->surface);
+	if (!cb) {
+		return;
+	}
+	wl_callback_add_listener(cb, &layer_surface_frame_listener, ls);
+	ls->frame_cb = cb;
+}
+
 void layer_surface_ack(struct layer_surface *ls) {
 	if (ls->layer_surface && ls->needs_ack) {
 		zwlr_layer_surface_v1_ack_configure(ls->layer_surface, ls->pending_serial);
@@ -273,6 +299,10 @@ void layer_surface_ack(struct layer_surface *ls) {
 }
 
 void layer_surface_destroy(struct layer_surface *ls) {
+	if (ls->frame_cb) {
+		wl_callback_destroy(ls->frame_cb);
+		ls->frame_cb = NULL;
+	}
 	buffer_pool_reset(&ls->pool);
 	if (ls->layer_surface) {
 		zwlr_layer_surface_v1_destroy(ls->layer_surface);
