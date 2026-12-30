@@ -102,6 +102,7 @@ static void widget_configure(void *data, uint32_t width, uint32_t height, uint32
 	(void)serial;
 	struct widget_instance *wi = data;
 	wi->configured = true;
+	wi->clear_retry_at_ms = 0;
 	wi->deadline_ms = 0;
 }
 

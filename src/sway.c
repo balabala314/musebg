@@ -22,12 +22,6 @@ enum ipc_type {
 	IPC_EVENT_BIT = 0x80000000u,
 };
 
-enum ipc_event {
-	EVT_WORKSPACE = 0,
-	EVT_OUTPUT = 1,
-	EVT_WINDOW = 3,
-};
-
 struct sway_monitor {
 	int fd;
 	bool connected;
@@ -148,9 +142,11 @@ static bool json_parse_key(struct json_cursor *c, char *out, size_t cap) {
 }
 
 /*
- * Read a JSON string and report whether it contains anything other than the
- * layout characters sway uses in a workspace representation ("H[]", "V[]",
- * nested brackets and whitespace). A floating-only workspace reports "H[]".
+ * Read a JSON string and report whether it contains anything other than empty
+ * layout containers sway uses in a workspace representation ("H[]", "V[]",
+ * "T[]", "S[]", nested empty containers and whitespace). A floating-only
+ * workspace reports e.g. "H[]"; a bare layout letter inside brackets (e.g.
+ * "H[V]") is treated as a window name.
  */
 static bool json_parse_representation(struct json_cursor *c, bool *has_windows) {
 	if (c->p + 4 <= c->end && memcmp(c->p, "null", 4) == 0) {
@@ -163,9 +159,14 @@ static bool json_parse_representation(struct json_cursor *c, bool *has_windows) 
 	}
 	c->p++;
 	bool content = false;
+	bool expect_open = false;
+	int depth = 0;
 	while (c->p < c->end) {
 		char ch = *c->p++;
 		if (ch == '"') {
+			if (depth != 0 || expect_open) {
+				content = true;
+			}
 			*has_windows = content;
 			return true;
 		}
@@ -177,12 +178,100 @@ static bool json_parse_representation(struct json_cursor *c, bool *has_windows) 
 			content = true;
 			continue;
 		}
-		if (ch != 'H' && ch != 'V' && ch != '[' && ch != ']' &&
-				ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+		if (content) {
+			continue;
+		}
+		if (expect_open) {
+			if (ch == '[') {
+				depth++;
+				expect_open = false;
+			} else {
+				content = true;
+			}
+			continue;
+		}
+		if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+			continue;
+		}
+		if (ch == 'H' || ch == 'V' || ch == 'T' || ch == 'S') {
+			expect_open = true;
+		} else if (ch == ']' && depth > 0) {
+			depth--;
+		} else {
 			content = true;
 		}
 	}
 	return false;
+}
+
+static bool json_parse_event_change(const char *json, size_t len,
+		char *out, size_t cap) {
+	struct json_cursor c = { .p = json, .end = json + len };
+	json_skip_ws(&c);
+	if (c.p >= c.end || *c.p != '{') {
+		return false;
+	}
+	c.p++;
+	json_skip_ws(&c);
+	if (c.p < c.end && *c.p == '}') {
+		return false;
+	}
+	for (;;) {
+		json_skip_ws(&c);
+		char key[64];
+		if (!json_parse_key(&c, key, sizeof(key))) {
+			return false;
+		}
+		json_skip_ws(&c);
+		if (c.p >= c.end || *c.p != ':') {
+			return false;
+		}
+		c.p++;
+		json_skip_ws(&c);
+		if (strcmp(key, "change") == 0) {
+			return json_parse_key(&c, out, cap);
+		}
+		if (!json_skip_value(&c)) {
+			return false;
+		}
+		json_skip_ws(&c);
+		if (c.p >= c.end) {
+			return false;
+		}
+		if (*c.p == ',') {
+			c.p++;
+			continue;
+		}
+		return false;
+	}
+}
+
+bool sway_event_relevant(uint32_t event, const char *json, size_t len) {
+	if (event == SWAY_EVT_OUTPUT) {
+		return true;
+	}
+	if (event != SWAY_EVT_WINDOW && event != SWAY_EVT_WORKSPACE) {
+		return false;
+	}
+	char change[64];
+	if (!json || !json_parse_event_change(json, len, change, sizeof(change))) {
+		return true;
+	}
+	if (event == SWAY_EVT_WINDOW) {
+		if (strcmp(change, "title") == 0 ||
+				strcmp(change, "focus") == 0 ||
+				strcmp(change, "urgent") == 0 ||
+				strcmp(change, "mark") == 0 ||
+				strcmp(change, "fullscreen_mode") == 0) {
+			return false;
+		}
+		return true;
+	}
+	/* SWAY_EVT_WORKSPACE */
+	if (strcmp(change, "rename") == 0 || strcmp(change, "urgent") == 0) {
+		return false;
+	}
+	return true;
 }
 
 static bool parse_workspace(struct json_cursor *c, bool *has_tiled) {
@@ -415,8 +504,7 @@ static void sway_process_messages(struct sway_monitor *m, int64_t now_ms) {
 		const char *payload = (const char *)(m->rx + IPC_HEADER_SIZE);
 		if (type & IPC_EVENT_BIT) {
 			uint32_t event = type & ~IPC_EVENT_BIT;
-			if (event == EVT_WINDOW || event == EVT_WORKSPACE ||
-					event == EVT_OUTPUT) {
+			if (sway_event_relevant(event, payload, len)) {
 				if (m->query_at_ms == 0) {
 					m->query_at_ms = now_ms + SWAY_QUERY_DEBOUNCE_MS;
 				}

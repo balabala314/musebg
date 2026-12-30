@@ -36,6 +36,53 @@ int main(void) {
 	/* Escaped quotes in window titles do not break parsing. */
 	assert(tiled("[{\"num\":1,\"visible\":true,"
 			"\"representation\":\"H[foo \\\"bar\\\"]\"}]"));
+	/* Empty tabbed and stacked containers are also empty. */
+	assert(!tiled("[{\"num\":1,\"visible\":true,\"representation\":\"T[]\"}]"));
+	assert(!tiled("[{\"num\":1,\"visible\":true,\"representation\":\"S[]\"}]"));
+	assert(!tiled("[{\"num\":1,\"visible\":true,"
+			"\"representation\":\"H[T[] S[] V[]]\"}]"));
+	/* A bare layout letter inside a container is a window name. */
+	assert(tiled("[{\"num\":1,\"visible\":true,\"representation\":\"H[V]\"}]"));
+	assert(tiled("[{\"num\":1,\"visible\":true,\"representation\":\"H[T]\"}]"));
+	assert(tiled("[{\"num\":1,\"visible\":true,\"representation\":\"H[S]\"}]"));
+	assert(tiled("[{\"num\":1,\"visible\":true,\"representation\":\"H\"}]"));
+	/* Unbalanced or malformed container syntax falls back to tiled. */
+	assert(tiled("[{\"num\":1,\"visible\":true,\"representation\":\"H[V[]\"}]"));
+	assert(tiled("[{\"num\":1,\"visible\":true,\"representation\":\"H[[]\"}]"));
+	/* Empty string representation has no tiled windows. */
+	assert(!tiled("[{\"num\":1,\"visible\":true,\"representation\":\"\"}]"));
 	assert(!tiled("[]"));
+
+	/* Window events: ignore noisy changes that cannot affect tiling. */
+	const char *evt_title = "{\"change\":\"title\",\"container\":{\"name\":\"vim\"}}";
+	const char *evt_focus = "{\"change\":\"focus\"}";
+	const char *evt_mark = "{\"change\":\"mark\"}";
+	const char *evt_urgent = "{\"change\":\"urgent\"}";
+	const char *evt_fs = "{\"change\":\"fullscreen_mode\"}";
+	const char *evt_new = "{\"change\":\"new\"}";
+	const char *evt_close = "{\"change\":\"close\"}";
+	const char *evt_move = "{\"change\":\"move\"}";
+	const char *evt_float = "{\"change\":\"floating\"}";
+	assert(!sway_event_relevant(SWAY_EVT_WINDOW, evt_title, strlen(evt_title)));
+	assert(!sway_event_relevant(SWAY_EVT_WINDOW, evt_focus, strlen(evt_focus)));
+	assert(!sway_event_relevant(SWAY_EVT_WINDOW, evt_mark, strlen(evt_mark)));
+	assert(!sway_event_relevant(SWAY_EVT_WINDOW, evt_urgent, strlen(evt_urgent)));
+	assert(!sway_event_relevant(SWAY_EVT_WINDOW, evt_fs, strlen(evt_fs)));
+	assert(sway_event_relevant(SWAY_EVT_WINDOW, evt_new, strlen(evt_new)));
+	assert(sway_event_relevant(SWAY_EVT_WINDOW, evt_close, strlen(evt_close)));
+	assert(sway_event_relevant(SWAY_EVT_WINDOW, evt_move, strlen(evt_move)));
+	assert(sway_event_relevant(SWAY_EVT_WINDOW, evt_float, strlen(evt_float)));
+	/* Unknown/malformed window event fails safe to true. */
+	assert(sway_event_relevant(SWAY_EVT_WINDOW, "{}", 2));
+	assert(sway_event_relevant(SWAY_EVT_WINDOW, "{\"change\":\"unknown\"}", 20));
+	/* Workspace events: skip rename and urgent, keep focus/init/empty/move. */
+	const char *ws_rename = "{\"change\":\"rename\"}";
+	const char *ws_urgent = "{\"change\":\"urgent\"}";
+	const char *ws_focus = "{\"change\":\"focus\"}";
+	assert(!sway_event_relevant(SWAY_EVT_WORKSPACE, ws_rename, strlen(ws_rename)));
+	assert(!sway_event_relevant(SWAY_EVT_WORKSPACE, ws_urgent, strlen(ws_urgent)));
+	assert(sway_event_relevant(SWAY_EVT_WORKSPACE, ws_focus, strlen(ws_focus)));
+	/* Output events always trigger a refresh. */
+	assert(sway_event_relevant(SWAY_EVT_OUTPUT, "{}", 2));
 	return 0;
 }

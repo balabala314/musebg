@@ -39,12 +39,12 @@ static enum time_granularity format_granularity(const char *fmt) {
 			break;
 		}
 		char conv = *p;
-		if (conv == 'S' || conv == 'T' || conv == 's' || conv == 'X' || conv == 'c') {
+		if (conv == 'S' || conv == 'T' || conv == 's' || conv == 'X' ||
+				conv == 'c' || conv == 'r') {
 			return GRAN_SECOND;
 		}
 		if (conv == 'M' || conv == 'H' || conv == 'I' || conv == 'k' ||
-				conv == 'l' || conv == 'R' || conv == 'r' || conv == 'p' ||
-				conv == 'P') {
+				conv == 'l' || conv == 'R' || conv == 'p' || conv == 'P') {
 			granularity = GRAN_MINUTE;
 		}
 	}

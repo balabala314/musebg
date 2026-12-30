@@ -52,6 +52,7 @@ struct output {
 	struct layer_surface bg;
 	bool bg_configured;
 	bool bg_dirty;
+	int64_t bg_retry_at_ms;
 	uint32_t width;
 	uint32_t height;
 	cairo_surface_t *bg_image;
@@ -236,6 +237,7 @@ static void bg_configure(void *data, uint32_t width, uint32_t height, uint32_t s
 	output->height = height;
 	output->bg_configured = true;
 	output->bg_dirty = true;
+	output->bg_retry_at_ms = 0;
 }
 
 static void bg_closed(void *data) {
@@ -315,6 +317,7 @@ static void output_scale(void *data, struct wl_output *wl_output, int32_t scale)
 		wl_surface_set_buffer_scale(output->bg.surface, scale);
 		if (output->bg_configured) {
 			output->bg_dirty = true;
+			output->bg_retry_at_ms = 0;
 		}
 	}
 	if (output->widgets_created) {
@@ -421,9 +424,18 @@ static int compute_timeout(struct musebg_state *state, int64_t now) {
 		if (output->closed) {
 			return 0;
 		}
-		if (output->bg_configured &&
-				(output->bg_dirty || !output->widgets_created)) {
+		if (output->bg_configured && !output->widgets_created &&
+				output->width > 0 && output->height > 0) {
 			return 0;
+		}
+		if (output->bg_configured && output->bg_dirty) {
+			int64_t rem = output->bg_retry_at_ms - now;
+			if (rem <= 0) {
+				return 0;
+			}
+			if (timeout < 0 || (int)rem < timeout) {
+				timeout = (int)rem;
+			}
 		}
 		struct widget_instance *wi;
 		wl_list_for_each(wi, &output->widgets, link) {
@@ -431,6 +443,9 @@ static int compute_timeout(struct musebg_state *state, int64_t now) {
 				return 0;
 			}
 			if (!wi->surface.configured) {
+				continue;
+			}
+			if (wi->suppressed && !wi->surface.needs_ack) {
 				continue;
 			}
 			int64_t rem = wi->deadline_ms - now;
@@ -470,7 +485,7 @@ static void update_debug_stats(struct musebg_state *state, int64_t now) {
 			continue;
 		}
 		dbg->outputs++;
-		if (output->bg_dirty) {
+		if (output->bg_dirty && output->bg_retry_at_ms <= now) {
 			dbg->pending++;
 		}
 		if (output->bg_configured && !output->widgets_created &&
@@ -483,8 +498,8 @@ static void update_debug_stats(struct musebg_state *state, int64_t now) {
 				continue;
 			}
 			dbg->widgets++;
-			if (!wi->suppressed && wi->surface.configured &&
-					wi->deadline_ms <= now) {
+			if ((!wi->suppressed || wi->surface.needs_ack) &&
+					wi->surface.configured && wi->deadline_ms <= now) {
 				dbg->pending++;
 			}
 		}
@@ -509,11 +524,13 @@ static void process_frame(struct musebg_state *state) {
 				output->width > 0 && output->height > 0) {
 			create_output_widgets(output);
 		}
-		if (output->bg_dirty) {
+		if (output->bg_dirty && output->bg_retry_at_ms <= now) {
 			output->bg_dirty = false;
 			if (!render_background(state, output)) {
 				output->bg_dirty = true;
+				output->bg_retry_at_ms = now + 50;
 			} else {
+				output->bg_retry_at_ms = 0;
 				dbg->render_count++;
 				dbg->last_render_ms = now;
 				dbg->repainting = true;
@@ -532,28 +549,34 @@ static void process_frame(struct musebg_state *state) {
 			}
 			if (wi->ops && wi->ops->needs_audio) {
 				if (hide_cava) {
-					if (wi->suppressed) {
+					if (wi->suppressed && !wi->surface.needs_ack) {
+						continue;
+					}
+					if (wi->clear_retry_at_ms > now) {
 						continue;
 					}
 					if (!widget_instance_clear(wi, state->shm)) {
+						wi->clear_retry_at_ms = now + 50;
 						wi->deadline_ms = now + 50;
 					} else {
 						dbg->render_count++;
 						dbg->last_render_ms = now;
 						dbg->repainting = true;
 						wi->suppressed = true;
+						wi->clear_retry_at_ms = 0;
 						wi->deadline_ms = INT64_MAX;
 					}
 					continue;
 				}
 				if (wi->suppressed) {
 					wi->suppressed = false;
+					wi->clear_retry_at_ms = 0;
 					wi->deadline_ms = 0;
 				}
 			}
 			if (wi->deadline_ms <= now) {
 				if (!widget_instance_render(wi, state->shm, now, wall)) {
-					wi->deadline_ms = now + 5;
+					wi->deadline_ms = now + 50;
 				} else {
 					dbg->render_count++;
 					dbg->last_render_ms = now;
@@ -639,6 +662,11 @@ static int run_wayland(struct musebg_state *state) {
 			nfds = 2;
 		}
 		int pr = poll(pfds, (nfds_t)nfds, timeout);
+		if (pr < 0 && errno != EINTR) {
+			wl_display_cancel_read(display);
+			ret = -1;
+			break;
+		}
 		if (pr > 0 && (pfds[0].revents & POLLIN)) {
 			if (wl_display_read_events(display) < 0) {
 				ret = -1;

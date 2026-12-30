@@ -59,8 +59,14 @@ static bool shm_buffer_create(struct shm_buffer *buf, struct wl_shm *shm,
 	if (width <= 0 || height <= 0) {
 		return false;
 	}
-	int stride = width * 4;
-	size_t size = (size_t)stride * (size_t)height;
+	if ((size_t)width > (size_t)INT32_MAX / 4) {
+		return false;
+	}
+	size_t stride = (size_t)width * 4;
+	if ((size_t)height > (size_t)INT32_MAX / stride) {
+		return false;
+	}
+	size_t size = stride * (size_t)height;
 	int fd = anonymous_shm_open();
 	if (fd < 0) {
 		return false;
@@ -81,7 +87,8 @@ static bool shm_buffer_create(struct shm_buffer *buf, struct wl_shm *shm,
 		return false;
 	}
 	uint32_t format = transparent ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888;
-	buf->buffer = wl_shm_pool_create_buffer(pool, 0, width, height, stride, format);
+	buf->buffer = wl_shm_pool_create_buffer(pool, 0, width, height, (int32_t)stride,
+			format);
 	wl_shm_pool_destroy(pool);
 	close(fd);
 	if (!buf->buffer) {
@@ -90,8 +97,27 @@ static bool shm_buffer_create(struct shm_buffer *buf, struct wl_shm *shm,
 	}
 	buf->surface = cairo_image_surface_create_for_data(data,
 			transparent ? CAIRO_FORMAT_ARGB32 : CAIRO_FORMAT_RGB24,
-			width, height, stride);
+			width, height, (int)stride);
+	if (!buf->surface || cairo_surface_status(buf->surface) != CAIRO_STATUS_SUCCESS) {
+		if (buf->surface) {
+			cairo_surface_destroy(buf->surface);
+		}
+		wl_buffer_destroy(buf->buffer);
+		munmap(data, size);
+		memset(buf, 0, sizeof(*buf));
+		return false;
+	}
 	buf->cairo = cairo_create(buf->surface);
+	if (!buf->cairo || cairo_status(buf->cairo) != CAIRO_STATUS_SUCCESS) {
+		if (buf->cairo) {
+			cairo_destroy(buf->cairo);
+		}
+		cairo_surface_destroy(buf->surface);
+		wl_buffer_destroy(buf->buffer);
+		munmap(data, size);
+		memset(buf, 0, sizeof(*buf));
+		return false;
+	}
 	buf->data = data;
 	buf->size = size;
 	buf->pixel_width = width;
@@ -148,11 +174,15 @@ struct shm_buffer *buffer_pool_acquire(struct buffer_pool *pool, struct wl_shm *
 	if (!buf) {
 		return NULL;
 	}
+	/* Transparent buffers are cleared directly via memset; opaque buffers
+	 * (wallpapers) are fully overwritten by the caller. */
+	if (pool->transparent) {
+		cairo_surface_flush(buf->surface);
+		memset(buf->data, 0, buf->size);
+		cairo_surface_mark_dirty(buf->surface);
+	}
 	cairo_t *cr = buf->cairo;
 	cairo_identity_matrix(cr);
-	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-	cairo_set_source_rgba(cr, 0, 0, 0, 0);
-	cairo_paint(cr);
 	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 	return buf;
 }

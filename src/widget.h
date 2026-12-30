@@ -95,6 +95,7 @@ struct widget_instance {
 	bool configured;
 	bool closed;
 	bool suppressed;
+	int64_t clear_retry_at_ms;
 	int64_t deadline_ms;
 
 	struct wl_list link;
