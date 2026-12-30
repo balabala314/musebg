@@ -72,6 +72,7 @@ sources = files(
 	'src/log.c',
 	'src/main.c',
 	'src/render.c',
+	'src/sway.c',
 	'src/widget.c',
 	'src/wl.c',
 	'src/widgets/calendar.c',
@@ -111,3 +112,10 @@ test_layout = executable(
 	dependencies: [wayland_client, cairo, pangocairo, gdk_pixbuf, m],
 )
 test('layout', test_layout)
+
+test_sway = executable(
+	'test-sway',
+	files('tests/test_sway.c', 'src/sway.c', 'src/log.c'),
+	include_directories: ['src'],
+)
+test('sway', test_sway)

@@ -12,7 +12,7 @@
 - **自由布局**：每个组件用 `x, y, w, h` 定位和定尺寸，支持像素或百分比、负偏移（距右/下边缘的距离）
 - **组件容器样式**：所有组件都支持 `bg`（含透明度）、`radius`（圆角）、`padding`
 - **内置组件**
-  - `cava`：复用 cava 的 `cavacore` FFT 核心，监听 PulseAudio / PipeWire monitor，可配置柱数、间距、朝向、渐变色、帧率
+  - `cava`：复用 cava 的 `cavacore` FFT 核心，监听 PulseAudio / PipeWire monitor，可配置柱数、间距、朝向、渐变色、帧率；未配置 cava 组件时不启动音频捕获，sway 下当前可见工作区存在平铺窗口时自动暂停绘制
   - `clock`：`strftime` 格式时间，按格式自动确定刷新频率（秒/分/天）
   - `date`：`strftime` 格式日期
   - `calendar`：月历，高亮今天，支持周起始日、跟随系统 locale
@@ -159,6 +159,12 @@ musebg --preview preview.png --size 1920x1080
 
 音频处理参数来自 `[audio]`；没有音频数据时柱子会自动衰减到 0。
 
+性能行为：
+
+- 只有配置了 `cava` 组件时才会创建音频捕获线程；
+- 在 sway 下通过 `SWAYSOCK` IPC 监听窗口/工作区变化，当前可见工作区存在平铺窗口时
+  清空并暂停 cava 重绘（仅有浮动窗口或空工作区时正常显示）；其他合成器不受影响。
+
 #### `clock` / `date`
 
 | 属性 | 默认 | 说明 |
@@ -224,6 +230,7 @@ src/main.c          Wayland 连接/输出管理/事件循环/预览
 src/config.c/.h     INI 解析、命令行、几何计算
 src/render.c/.h     颜色、图片加载与模式、文字、时间边界工具
 src/audio.c/.h      PulseAudio/PipeWire 捕获、环形历史、测试音
+src/sway.c/.h       sway IPC 监听（检测可见工作区的平铺窗口）
 src/wl.c/.h         layer surface 封装与 shm buffer 池
 src/widget.c/.h     组件注册、容器绘制、渲染调度
 src/widgets/        cava.c、clock.c、calendar.c、image.c

@@ -16,6 +16,7 @@
 #include "config.h"
 #include "log.h"
 #include "render.h"
+#include "sway.h"
 #include "widget.h"
 #include "wl.h"
 
@@ -34,6 +35,7 @@ struct musebg_state {
 	struct musebg_config config;
 	struct musebg_host host;
 	struct musebg_audio *audio;
+	struct sway_monitor *sway;
 	bool run;
 };
 
@@ -127,6 +129,20 @@ static bool output_matches(const char *pattern, const char *name,
 	}
 	if (identifier && strcmp(pattern, identifier) == 0) {
 		return true;
+	}
+	return false;
+}
+
+static bool config_needs_audio(struct musebg_config *cfg, bool preview) {
+	struct widget_config *wc;
+	wl_list_for_each(wc, &cfg->widgets, link) {
+		if (preview && !output_matches(wc->output, "preview", NULL)) {
+			continue;
+		}
+		const struct musebg_widget_ops *ops = widget_ops_lookup(wc->type);
+		if (ops && ops->needs_audio) {
+			return true;
+		}
 	}
 	return false;
 }
@@ -429,12 +445,17 @@ static int compute_timeout(struct musebg_state *state, int64_t now) {
 			}
 		}
 	}
+	int sway_timeout = sway_monitor_timeout_ms(state->sway, now);
+	if (sway_timeout >= 0 && (timeout < 0 || sway_timeout < timeout)) {
+		timeout = sway_timeout;
+	}
 	return timeout;
 }
 
 static void process_frame(struct musebg_state *state) {
 	int64_t now = mono_ms();
 	time_t wall = time(NULL);
+	bool hide_cava = sway_monitor_has_tiled(state->sway);
 	sweep_outputs(state);
 
 	struct output *output;
@@ -462,6 +483,24 @@ static void process_frame(struct musebg_state *state) {
 			}
 			if (!wi->surface.configured) {
 				continue;
+			}
+			if (wi->ops && wi->ops->needs_audio) {
+				if (hide_cava) {
+					if (wi->suppressed) {
+						continue;
+					}
+					if (!widget_instance_clear(wi, state->shm)) {
+						wi->deadline_ms = now + 50;
+					} else {
+						wi->suppressed = true;
+						wi->deadline_ms = INT64_MAX;
+					}
+					continue;
+				}
+				if (wi->suppressed) {
+					wi->suppressed = false;
+					wi->deadline_ms = 0;
+				}
 			}
 			if (wi->deadline_ms <= now) {
 				if (!widget_instance_render(wi, state->shm, now, wall)) {
@@ -507,6 +546,7 @@ static int run_wayland(struct musebg_state *state) {
 	}
 
 	struct wl_display *display = state->display;
+	state->sway = sway_monitor_create();
 	int ret = 0;
 	state->run = true;
 
@@ -529,13 +569,24 @@ static int run_wayland(struct musebg_state *state) {
 			break;
 		}
 
-		int timeout = compute_timeout(state, mono_ms());
-		struct pollfd pfd = {
-			.fd = wl_display_get_fd(display),
-			.events = POLLIN,
+		int64_t loop_now = mono_ms();
+		sway_monitor_tick(state->sway, loop_now);
+		int timeout = compute_timeout(state, loop_now);
+		struct pollfd pfds[2] = {
+			{
+				.fd = wl_display_get_fd(display),
+				.events = POLLIN,
+			},
 		};
-		int pr = poll(&pfd, 1, timeout);
-		if (pr > 0 && (pfd.revents & POLLIN)) {
+		int nfds = 1;
+		int sway_fd = sway_monitor_fd(state->sway);
+		if (sway_fd >= 0) {
+			pfds[1].fd = sway_fd;
+			pfds[1].events = POLLIN;
+			nfds = 2;
+		}
+		int pr = poll(pfds, (nfds_t)nfds, timeout);
+		if (pr > 0 && (pfds[0].revents & POLLIN)) {
 			if (wl_display_read_events(display) < 0) {
 				ret = -1;
 				break;
@@ -543,17 +594,23 @@ static int run_wayland(struct musebg_state *state) {
 		} else {
 			wl_display_cancel_read(display);
 		}
+		if (pr > 0 && nfds > 1 &&
+				(pfds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+			sway_monitor_dispatch(state->sway, mono_ms());
+		}
 		if (wl_display_dispatch_pending(display) < 0) {
 			ret = -1;
 			break;
 		}
-		if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+		if (pr > 0 && (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL))) {
 			ret = -1;
 			break;
 		}
 		process_frame(state);
 	}
 
+	sway_monitor_destroy(state->sway);
+	state->sway = NULL;
 	sweep_outputs(state);
 	wl_registry_destroy(registry);
 	wl_display_disconnect(display);
@@ -729,7 +786,9 @@ int main(int argc, char **argv) {
 	config_merge_wallpapers(&state.config, &cli);
 	config_fini(&cli);
 
-	state.audio = audio_create(&state.config.audio);
+	if (config_needs_audio(&state.config, opts.preview_path != NULL)) {
+		state.audio = audio_create(&state.config.audio);
+	}
 	state.host.audio = state.audio;
 	state.host.audio_config = &state.config.audio;
 

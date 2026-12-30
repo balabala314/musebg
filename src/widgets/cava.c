@@ -27,8 +27,11 @@ struct cava_state {
 	double *out;
 	double *chunk;
 	uint64_t cursor;
-	int64_t t0_ms;
-	uint64_t frames_done;
+	double period_ms;
+	double next_due_ms;
+	cairo_pattern_t *pattern;
+	int pattern_w;
+	int pattern_h;
 };
 
 static void color_components(uint32_t rgba, double *r, double *g, double *b, double *a) {
@@ -121,6 +124,10 @@ static void *cava_create(const struct widget_config *cfg, struct musebg_host *ho
 		return NULL;
 	}
 
+	st->period_ms = 1000.0 * (double)st->spf / (double)st->rate;
+	if (st->period_ms < 1.0) {
+		st->period_ms = 1.0;
+	}
 	st->out = calloc((size_t)st->bars, sizeof(double));
 	st->chunk = calloc((size_t)st->spf, sizeof(double));
 	if (!st->out || !st->chunk) {
@@ -143,9 +150,46 @@ static void cava_destroy_state(void *state) {
 		cava_destroy(st->plan);
 		free(st->plan);
 	}
+	if (st->pattern) {
+		cairo_pattern_destroy(st->pattern);
+	}
 	free(st->out);
 	free(st->chunk);
 	free(st);
+}
+
+static cairo_pattern_t *cava_pattern(struct cava_state *st, int width, int height) {
+	if (st->pattern && st->pattern_w == width && st->pattern_h == height) {
+		return st->pattern;
+	}
+	if (st->pattern) {
+		cairo_pattern_destroy(st->pattern);
+	}
+	double c1[4], c2[4];
+	color_components(st->color1, &c1[0], &c1[1], &c1[2], &c1[3]);
+	color_components(st->color2, &c2[0], &c2[1], &c2[2], &c2[3]);
+	cairo_pattern_t *pat = cairo_pattern_create_linear(0, 0, 0, height);
+	switch (st->orientation) {
+	case CAVA_ORIENT_TOP:
+		cairo_pattern_add_color_stop_rgba(pat, 0.0, c1[0], c1[1], c1[2], c1[3]);
+		cairo_pattern_add_color_stop_rgba(pat, 1.0, c2[0], c2[1], c2[2], c2[3]);
+		break;
+	case CAVA_ORIENT_CENTER:
+		cairo_pattern_add_color_stop_rgba(pat, 0.0, c2[0], c2[1], c2[2], c2[3]);
+		cairo_pattern_add_color_stop_rgba(pat, 0.5, c1[0], c1[1], c1[2], c1[3]);
+		cairo_pattern_add_color_stop_rgba(pat, 1.0, c2[0], c2[1], c2[2], c2[3]);
+		break;
+	case CAVA_ORIENT_BOTTOM:
+	default:
+		/* Base at the bottom uses color1, tips use color2. */
+		cairo_pattern_add_color_stop_rgba(pat, 0.0, c2[0], c2[1], c2[2], c2[3]);
+		cairo_pattern_add_color_stop_rgba(pat, 1.0, c1[0], c1[1], c1[2], c1[3]);
+		break;
+	}
+	st->pattern = pat;
+	st->pattern_w = width;
+	st->pattern_h = height;
+	return pat;
 }
 
 static void draw_bars(struct cava_state *st, cairo_t *cr, int width, int height) {
@@ -165,35 +209,8 @@ static void draw_bars(struct cava_state *st, cairo_t *cr, int width, int height)
 		return;
 	}
 
-	cairo_pattern_t *pat = NULL;
-	if (st->color1 == st->color2) {
-		cairo_set_source_u32(cr, st->color1);
-	} else {
-		double c1[4], c2[4];
-		color_components(st->color1, &c1[0], &c1[1], &c1[2], &c1[3]);
-		color_components(st->color2, &c2[0], &c2[1], &c2[2], &c2[3]);
-		pat = cairo_pattern_create_linear(0, 0, 0, H);
-		switch (st->orientation) {
-		case CAVA_ORIENT_TOP:
-			cairo_pattern_add_color_stop_rgba(pat, 0.0, c1[0], c1[1], c1[2], c1[3]);
-			cairo_pattern_add_color_stop_rgba(pat, 1.0, c2[0], c2[1], c2[2], c2[3]);
-			break;
-		case CAVA_ORIENT_CENTER:
-			cairo_pattern_add_color_stop_rgba(pat, 0.0, c2[0], c2[1], c2[2], c2[3]);
-			cairo_pattern_add_color_stop_rgba(pat, 0.5, c1[0], c1[1], c1[2], c1[3]);
-			cairo_pattern_add_color_stop_rgba(pat, 1.0, c2[0], c2[1], c2[2], c2[3]);
-			break;
-		case CAVA_ORIENT_BOTTOM:
-		default:
-			/* Base at the bottom uses color1, tips use color2. */
-			cairo_pattern_add_color_stop_rgba(pat, 0.0, c2[0], c2[1], c2[2], c2[3]);
-			cairo_pattern_add_color_stop_rgba(pat, 1.0, c1[0], c1[1], c1[2], c1[3]);
-			break;
-		}
-		cairo_set_source(cr, pat);
-	}
-
 	cairo_new_path(cr);
+	bool any = false;
 	for (int i = 0; i < st->bars; i++) {
 		double v = st->out[i];
 		if (!(v > 0.004)) {
@@ -221,40 +238,51 @@ static void draw_bars(struct cava_state *st, cairo_t *cr, int width, int height)
 			break;
 		}
 		cairo_rectangle(cr, x, y, bw, h);
+		any = true;
+	}
+	if (!any) {
+		return;
+	}
+	if (st->color1 == st->color2) {
+		cairo_set_source_u32(cr, st->color1);
+	} else {
+		cairo_set_source(cr, cava_pattern(st, width, height));
 	}
 	cairo_fill(cr);
-	if (pat) {
-		cairo_pattern_destroy(pat);
-	}
 }
 
 static void cava_render(void *state, cairo_t *cr, int width, int height,
 		const struct musebg_render_ctx *ctx) {
 	struct cava_state *st = state;
-	if (st->t0_ms == 0 && ctx->mono_ms > 0) {
-		st->t0_ms = ctx->mono_ms;
+	double now = (double)ctx->mono_ms;
+	if (st->next_due_ms <= 0.0) {
+		st->next_due_ms = now;
 	}
 	audio_read(st->audio, &st->cursor, st->chunk, st->spf);
 	cava_execute(st->chunk, st->spf, st->out, st->plan);
-	st->frames_done++;
+	st->next_due_ms += st->period_ms;
+	if (st->next_due_ms <= now) {
+		/* Skip missed frames instead of bursting after a stall or hide. */
+		st->next_due_ms = now + st->period_ms;
+	}
 	draw_bars(st, cr, width, height);
 }
 
 static int64_t cava_next_timeout(void *state, int64_t mono_ms) {
 	struct cava_state *st = state;
-	if (st->t0_ms == 0) {
-		int64_t fallback = (int64_t)(1000.0 * st->spf / st->rate);
-		return fallback > 0 ? fallback : 16;
+	if (st->next_due_ms <= 0.0) {
+		return (int64_t)(st->period_ms + 0.5);
 	}
-	int64_t next = st->t0_ms +
-		(int64_t)((st->frames_done * (uint64_t)st->spf * 1000ULL) /
-				(uint64_t)st->rate);
-	int64_t delay = next - mono_ms;
-	return delay < 1 ? 1 : delay;
+	double delay = st->next_due_ms - (double)mono_ms;
+	if (delay < 1.0) {
+		return 1;
+	}
+	return (int64_t)(delay + 0.999);
 }
 
 const struct musebg_widget_ops cava_widget_ops = {
 	.type = "cava",
+	.needs_audio = true,
 	.create = cava_create,
 	.destroy = cava_destroy_state,
 	.render = cava_render,

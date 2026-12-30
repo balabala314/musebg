@@ -1,0 +1,26 @@
+#ifndef MUSEBG_SWAY_H
+#define MUSEBG_SWAY_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct sway_monitor;
+
+struct sway_monitor *sway_monitor_create(void);
+void sway_monitor_destroy(struct sway_monitor *monitor);
+
+int sway_monitor_fd(const struct sway_monitor *monitor);
+bool sway_monitor_has_tiled(const struct sway_monitor *monitor);
+
+int sway_monitor_timeout_ms(struct sway_monitor *monitor, int64_t now_ms);
+void sway_monitor_tick(struct sway_monitor *monitor, int64_t now_ms);
+void sway_monitor_dispatch(struct sway_monitor *monitor, int64_t now_ms);
+
+/*
+ * Parse the JSON reply of sway's GET_WORKSPACES command and report whether any
+ * visible workspace currently contains a tiled window. Exposed for tests.
+ */
+bool sway_parse_workspaces(const char *json, size_t len, bool *has_tiled);
+
+#endif

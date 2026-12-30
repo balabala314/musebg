@@ -34,27 +34,39 @@ struct musebg_audio {
 
 	double *history;
 	uint64_t written;
+	double test_freq[TEST_BANDS];
+	double test_period[TEST_BANDS];
+	double test_phase[TEST_BANDS];
+	double test_amp[TEST_BANDS];
 };
 
 static void audio_append(struct musebg_audio *a, const double *samples, int count) {
-	pthread_mutex_lock(&a->lock);
-	for (int i = 0; i < count; i++) {
-		a->history[a->written & HISTORY_MASK] = samples[i];
-		a->written++;
+	if (count <= 0) {
+		return;
 	}
+	pthread_mutex_lock(&a->lock);
+	size_t pos = (size_t)(a->written & HISTORY_MASK);
+	size_t first = (size_t)count;
+	if (pos + first > HISTORY_SIZE) {
+		first = HISTORY_SIZE - pos;
+	}
+	memcpy(a->history + pos, samples, first * sizeof(double));
+	if ((size_t)count > first) {
+		memcpy(a->history, samples + first,
+				((size_t)count - first) * sizeof(double));
+	}
+	a->written += (uint64_t)count;
 	pthread_mutex_unlock(&a->lock);
 }
 
-static double test_sample(uint64_t idx, int rate) {
-	double t = (double)idx / (double)rate;
+static double test_sample(const struct musebg_audio *a, uint64_t idx) {
+	double t = (double)idx / (double)a->rate;
 	double sum = 0.0;
 	for (int i = 0; i < TEST_BANDS; i++) {
-		double freq = 62.5 * pow(2.0, i * 0.5);
-		double period = 0.55 + 0.19 * i;
-		double phase = i * 0.9;
-		double wave = 0.5 + 0.5 * sin(2.0 * M_PI * t / period + phase);
+		double wave = 0.5 + 0.5 * sin(2.0 * M_PI * t / a->test_period[i] +
+				a->test_phase[i]);
 		double env = 0.2 + 0.8 * wave * wave;
-		sum += sin(2.0 * M_PI * freq * t) * env / (1.0 + i * 0.12);
+		sum += sin(2.0 * M_PI * a->test_freq[i] * t) * env * a->test_amp[i];
 	}
 	return sum * 3200.0;
 }
@@ -242,6 +254,12 @@ struct musebg_audio *audio_create(const struct audio_config *cfg) {
 	a->source = cfg && cfg->source ? strdup(cfg->source) : NULL;
 	a->test = a->source && strcmp(a->source, "test") == 0;
 	a->silent = a->source && strcmp(a->source, "none") == 0;
+	for (int i = 0; i < TEST_BANDS; i++) {
+		a->test_freq[i] = 62.5 * pow(2.0, i * 0.5);
+		a->test_period[i] = 0.55 + 0.19 * i;
+		a->test_phase[i] = i * 0.9;
+		a->test_amp[i] = 1.0 / (1.0 + i * 0.12);
+	}
 	a->history = calloc(HISTORY_SIZE, sizeof(double));
 	if (!a->history) {
 		free(a->source);
@@ -290,7 +308,7 @@ void audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
 	if (audio->test) {
 		uint64_t base = *cursor;
 		for (int i = 0; i < max_samples; i++) {
-			out[i] = test_sample(base + (uint64_t)i, audio->rate);
+			out[i] = test_sample(audio, base + (uint64_t)i);
 		}
 		*cursor = base + (uint64_t)max_samples;
 		return;
@@ -311,9 +329,15 @@ void audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
 	if (pad > 0) {
 		memset(out, 0, (size_t)pad * sizeof(double));
 	}
-	for (int i = 0; i < n; i++) {
-		uint64_t idx = *cursor + (uint64_t)i;
-		out[pad + i] = audio->history[idx & HISTORY_MASK];
+	size_t pos = (size_t)(*cursor & HISTORY_MASK);
+	size_t first = (size_t)n;
+	if (pos + first > HISTORY_SIZE) {
+		first = HISTORY_SIZE - pos;
+	}
+	memcpy(out + pad, audio->history + pos, first * sizeof(double));
+	if ((size_t)n > first) {
+		memcpy(out + pad + first, audio->history,
+				((size_t)n - first) * sizeof(double));
 	}
 	*cursor += (uint64_t)n;
 	pthread_mutex_unlock(&audio->lock);

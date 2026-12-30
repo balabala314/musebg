@@ -35,6 +35,8 @@ struct musebg_render_ctx {
  */
 struct musebg_widget_ops {
 	const char *type;
+	/* True for widgets that need the audio capture stream (e.g. cava). */
+	bool needs_audio;
 	void *(*create)(const struct widget_config *cfg, struct musebg_host *host);
 	void (*destroy)(void *state);
 	void (*render)(void *state, cairo_t *cr, int width, int height,
@@ -71,6 +73,7 @@ struct widget_instance {
 	struct layer_surface surface;
 	bool configured;
 	bool closed;
+	bool suppressed;
 	int64_t deadline_ms;
 
 	struct wl_list link;
@@ -84,6 +87,7 @@ bool widget_instance_realize(struct widget_instance *wi,
 		struct zwlr_layer_shell_v1 *layer_shell, struct wl_output *wl_output);
 bool widget_instance_render(struct widget_instance *wi, struct wl_shm *shm,
 		int64_t mono_ms, time_t wall_time);
+bool widget_instance_clear(struct widget_instance *wi, struct wl_shm *shm);
 void widget_instance_draw(struct widget_instance *wi, cairo_t *cr, int width,
 		int height, const struct musebg_render_ctx *ctx);
 void widget_instance_destroy(struct widget_instance *wi);

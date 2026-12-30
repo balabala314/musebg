@@ -167,6 +167,30 @@ void widget_instance_draw(struct widget_instance *wi, cairo_t *cr, int width,
 	cairo_restore(cr);
 }
 
+bool widget_instance_clear(struct widget_instance *wi, struct wl_shm *shm) {
+	if (!wi->surface.configured || !wi->surface.surface) {
+		return false;
+	}
+	int width = wi->width;
+	int height = wi->height;
+	if (wi->surface.width > 0 && wi->surface.height > 0) {
+		width = (int)wi->surface.width;
+		height = (int)wi->surface.height;
+	}
+	int pixel_w = width * wi->scale;
+	int pixel_h = height * wi->scale;
+	if (!buffer_pool_prepare(&wi->surface.pool, pixel_w, pixel_h, true)) {
+		return false;
+	}
+	struct shm_buffer *buf = buffer_pool_acquire(&wi->surface.pool, shm);
+	if (!buf) {
+		return false;
+	}
+	layer_surface_ack(&wi->surface);
+	shm_buffer_commit(buf, wi->surface.surface);
+	return true;
+}
+
 bool widget_instance_render(struct widget_instance *wi, struct wl_shm *shm,
 		int64_t mono_ms, time_t wall_time) {
 	if (!wi->surface.configured || !wi->surface.surface) {
