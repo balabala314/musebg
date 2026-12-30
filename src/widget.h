@@ -57,6 +57,8 @@ struct musebg_widget_ops {
 	const char *type;
 	/* True for widgets that need the audio capture stream (e.g. cava). */
 	bool needs_audio;
+	/* True for diagnostic widgets excluded from self-reported render/pending stats. */
+	bool is_debug;
 	void *(*create)(const struct widget_config *cfg, struct musebg_host *host);
 	void (*destroy)(void *state);
 	void (*render)(void *state, cairo_t *cr, int width, int height,

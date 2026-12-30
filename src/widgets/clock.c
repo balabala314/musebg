@@ -113,9 +113,30 @@ static void clock_render(void *state, cairo_t *cr, int width, int height,
 		return;
 	}
 	double font_size = st->font_size > 0.0 ? st->font_size : height * 0.75;
-	PangoLayout *layout = musebg_text_layout_fit(cr, buf, st->font, font_size, width);
+	PangoLayout *layout = musebg_text_layout(cr, st->font, font_size);
 	double w = 0, h = 0;
 	musebg_text_measure(layout, buf, &w, &h);
+	if (w > 0 && h > 0 && (w > width || h > height)) {
+		double factor = 1.0;
+		if (w > width) {
+			factor = (double)width / w;
+		}
+		if (h > height) {
+			double fy = (double)height / h;
+			if (fy < factor) {
+				factor = fy;
+			}
+		}
+		if (factor < 1.0) {
+			g_object_unref(layout);
+			font_size *= factor;
+			if (font_size < 1.0) {
+				font_size = 1.0;
+			}
+			layout = musebg_text_layout(cr, st->font, font_size);
+			musebg_text_measure(layout, buf, &w, &h);
+		}
+	}
 
 	double x;
 	switch (st->align) {

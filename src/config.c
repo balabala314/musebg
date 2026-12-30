@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <getopt.h>
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,8 +157,15 @@ static void widget_add_prop(struct widget_config *wc, const char *key, const cha
 		wc->props = props;
 		wc->cap_props = cap;
 	}
-	wc->props[wc->n_props].key = strdup(key);
-	wc->props[wc->n_props].value = strdup(value);
+	char *k = strdup(key);
+	char *v = strdup(value);
+	if (!k || !v) {
+		free(k);
+		free(v);
+		return;
+	}
+	wc->props[wc->n_props].key = k;
+	wc->props[wc->n_props].value = v;
 	wc->n_props++;
 }
 
@@ -204,7 +212,7 @@ static bool parse_int(const char *value, int *out) {
 	char *end = NULL;
 	errno = 0;
 	long v = strtol(value, &end, 10);
-	if (end == value || errno != 0) {
+	if (end == value || errno != 0 || v < INT_MIN || v > INT_MAX) {
 		return false;
 	}
 	while (*end && isspace((unsigned char)*end)) {
@@ -221,7 +229,7 @@ static bool parse_double(const char *value, double *out) {
 	char *end = NULL;
 	errno = 0;
 	double v = strtod(value, &end);
-	if (end == value || errno != 0) {
+	if (end == value || errno != 0 || v < INT_MIN || v > INT_MAX) {
 		return false;
 	}
 	while (*end && isspace((unsigned char)*end)) {

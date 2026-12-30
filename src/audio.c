@@ -1,11 +1,13 @@
 #include "audio.h"
 #include "log.h"
 
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <pulse/error.h>
 #include <pulse/pulseaudio.h>
 #include <pulse/simple.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +27,7 @@ struct musebg_audio {
 	pthread_mutex_t lock;
 	pthread_t thread;
 	bool thread_started;
-	volatile bool terminate;
+	_Atomic bool terminate;
 
 	int rate;
 	char *source;
@@ -125,7 +127,7 @@ static void query_state_cb(pa_context *c, void *userdata) {
 	}
 }
 
-static char *pulse_default_monitor(void) {
+static char *pulse_default_monitor(struct musebg_audio *a) {
 	struct pulse_query q = {0};
 	q.ml = pa_mainloop_new();
 	if (!q.ml) {
@@ -143,15 +145,19 @@ static char *pulse_default_monitor(void) {
 		return NULL;
 	}
 	/* Poll with a timeout so a dead server cannot block the audio thread forever. */
-	for (int i = 0; i < 300 && !q.done; i++) {
-		int ret = 0;
-		if (pa_mainloop_iterate(q.ml, 0, &ret) < 0) {
+	for (int i = 0; i < 300 && !q.done && !atomic_load(&a->terminate); i++) {
+		if (pa_mainloop_prepare(q.ml, 10000) < 0) {
 			break;
 		}
-		if (q.done) {
+		if (pa_mainloop_poll(q.ml) < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
 			break;
 		}
-		sleep_us(10000);
+		if (pa_mainloop_dispatch(q.ml) < 0) {
+			break;
+		}
 	}
 	pa_context_set_state_callback(q.ctx, NULL, NULL);
 	if (pa_context_get_state(q.ctx) != PA_CONTEXT_UNCONNECTED) {
@@ -163,14 +169,15 @@ static char *pulse_default_monitor(void) {
 }
 
 static void sleep_interruptible(struct musebg_audio *a, int ms) {
-	for (int elapsed = 0; elapsed < ms && !a->terminate; elapsed += 50) {
+	for (int elapsed = 0; elapsed < ms && !atomic_load(&a->terminate); elapsed += 50) {
 		sleep_us(50000);
 	}
 }
 
 static void *audio_thread(void *data) {
 	struct musebg_audio *a = data;
-	const int frames = 1024;
+	/* 512 frames (~11.6ms at 44.1kHz) keeps 60fps visualizers fed every frame. */
+	const int frames = 512;
 	const int channels = 2;
 	size_t raw_count = (size_t)frames * channels;
 	int16_t *raw = malloc(raw_count * sizeof(int16_t));
@@ -182,10 +189,14 @@ static void *audio_thread(void *data) {
 	}
 
 	int failures = 0;
-	while (!a->terminate) {
+	while (!atomic_load(&a->terminate)) {
 		bool automatic = !a->source || a->source[0] == '\0' ||
 			strcmp(a->source, "auto") == 0;
-		char *source = automatic ? pulse_default_monitor() : strdup(a->source);
+		char *source = automatic ? pulse_default_monitor(a) : strdup(a->source);
+		if (atomic_load(&a->terminate)) {
+			free(source);
+			break;
+		}
 		if (!source) {
 			if (failures == 0) {
 				musebg_log(MUSEBG_LOG_ERROR, "could not determine the default "
@@ -222,7 +233,7 @@ static void *audio_thread(void *data) {
 		free(source);
 		failures = 0;
 
-		while (!a->terminate) {
+		while (!atomic_load(&a->terminate)) {
 			if (pa_simple_read(s, raw, raw_count * sizeof(int16_t), &err) < 0) {
 				musebg_log(MUSEBG_LOG_ERROR, "audio read failed: %s (reconnecting)",
 						pa_strerror(err));
@@ -234,7 +245,7 @@ static void *audio_thread(void *data) {
 			audio_append(a, mono, frames);
 		}
 		pa_simple_free(s);
-		if (!a->terminate) {
+		if (!atomic_load(&a->terminate)) {
 			sleep_interruptible(a, 500);
 		}
 	}
@@ -282,7 +293,7 @@ void audio_destroy(struct musebg_audio *audio) {
 	if (!audio) {
 		return;
 	}
-	audio->terminate = true;
+	atomic_store(&audio->terminate, true);
 	if (audio->thread_started) {
 		pthread_join(audio->thread, NULL);
 	}
@@ -296,14 +307,13 @@ int audio_rate(const struct musebg_audio *audio) {
 	return audio && audio->rate > 0 ? audio->rate : 44100;
 }
 
-void audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
+int audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
 		int max_samples) {
 	if (max_samples <= 0) {
-		return;
+		return 0;
 	}
-	if (!audio) {
-		memset(out, 0, (size_t)max_samples * sizeof(double));
-		return;
+	if (!audio || audio->silent) {
+		return 0;
 	}
 	if (audio->test) {
 		uint64_t base = *cursor;
@@ -311,7 +321,7 @@ void audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
 			out[i] = test_sample(audio, base + (uint64_t)i);
 		}
 		*cursor = base + (uint64_t)max_samples;
-		return;
+		return max_samples;
 	}
 
 	pthread_mutex_lock(&audio->lock);
@@ -325,20 +335,19 @@ void audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
 		avail = (uint64_t)max_samples;
 	}
 	int n = avail < (uint64_t)max_samples ? (int)avail : max_samples;
-	int pad = max_samples - n;
-	if (pad > 0) {
-		memset(out, 0, (size_t)pad * sizeof(double));
+	if (n > 0) {
+		size_t pos = (size_t)(*cursor & HISTORY_MASK);
+		size_t first = (size_t)n;
+		if (pos + first > HISTORY_SIZE) {
+			first = HISTORY_SIZE - pos;
+		}
+		memcpy(out, audio->history + pos, first * sizeof(double));
+		if ((size_t)n > first) {
+			memcpy(out + first, audio->history,
+					((size_t)n - first) * sizeof(double));
+		}
+		*cursor += (uint64_t)n;
 	}
-	size_t pos = (size_t)(*cursor & HISTORY_MASK);
-	size_t first = (size_t)n;
-	if (pos + first > HISTORY_SIZE) {
-		first = HISTORY_SIZE - pos;
-	}
-	memcpy(out + pad, audio->history + pos, first * sizeof(double));
-	if ((size_t)n > first) {
-		memcpy(out + pad + first, audio->history,
-				((size_t)n - first) * sizeof(double));
-	}
-	*cursor += (uint64_t)n;
 	pthread_mutex_unlock(&audio->lock);
+	return n;
 }

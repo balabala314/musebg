@@ -197,7 +197,7 @@ static void debug_render(void *state, cairo_t *cr, int width, int height,
 
 	int lines = 1;
 	for (const char *p = buf; *p; p++) {
-		if (*p == '\n') {
+		if (*p == '\n' && p[1] != '\0') {
 			lines++;
 		}
 	}
@@ -269,6 +269,7 @@ static int64_t debug_next_timeout(void *state, int64_t mono_ms) {
 
 const struct musebg_widget_ops debug_widget_ops = {
 	.type = "debug",
+	.is_debug = true,
 	.create = debug_create,
 	.destroy = debug_destroy,
 	.render = debug_render,

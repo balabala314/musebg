@@ -142,8 +142,30 @@ static void calendar_render(void *state, cairo_t *cr, int width, int height,
 	musebg_text_draw(cr, layout, (width - w) / 2.0, (row_h - h) / 2.0, st->color);
 	g_object_unref(layout);
 
-	/* Weekday abbreviations. */
-	PangoLayout *weekday_layout = musebg_text_layout(cr, st->font, font_size * 0.85);
+	/* Weekday abbreviations, uniformly shrunk if any label exceeds a column. */
+	double weekday_size = font_size * 0.85;
+	PangoLayout *weekday_layout = musebg_text_layout(cr, st->font, weekday_size);
+	double max_wday_w = 0.0;
+	for (int col = 0; col < 7; col++) {
+		int wday = (st->week_start + col) % 7;
+		const char *label = nl_langinfo(ABDAY_1 + wday);
+		if (!label) {
+			label = "";
+		}
+		musebg_text_measure(weekday_layout, label, &w, &h);
+		if (w > max_wday_w) {
+			max_wday_w = w;
+		}
+	}
+	double max_col_w = col_w * 0.95;
+	if (max_col_w > 0.0 && max_wday_w > max_col_w) {
+		g_object_unref(weekday_layout);
+		weekday_size *= max_col_w / max_wday_w;
+		if (weekday_size < 1.0) {
+			weekday_size = 1.0;
+		}
+		weekday_layout = musebg_text_layout(cr, st->font, weekday_size);
+	}
 	uint32_t weekday_color = dim_color(st->color, 0.65);
 	for (int col = 0; col < 7; col++) {
 		int wday = (st->week_start + col) % 7;

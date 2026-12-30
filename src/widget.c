@@ -128,7 +128,10 @@ bool widget_instance_realize(struct widget_instance *wi,
 				wi->cfg ? wi->cfg->name : "?");
 		return false;
 	}
-	wl_surface_set_buffer_scale(wi->surface.surface, wi->scale);
+	if (wl_surface_get_version(wi->surface.surface) >=
+			WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION) {
+		wl_surface_set_buffer_scale(wi->surface.surface, wi->scale);
+	}
 	return true;
 }
 

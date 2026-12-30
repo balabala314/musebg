@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <locale.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,6 +64,23 @@ struct output {
 	bool closed;
 	struct wl_list link;
 };
+
+static volatile sig_atomic_t stop_requested = 0;
+
+static void handle_stop_signal(int sig) {
+	(void)sig;
+	stop_requested = 1;
+}
+
+static void install_signal_handlers(void) {
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = handle_stop_signal;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
+}
 
 static int64_t mono_ms(void) {
 	struct timespec ts;
@@ -172,7 +190,6 @@ static void create_output_widgets(struct output *output) {
 			free(wi);
 			continue;
 		}
-		wl_surface_set_buffer_scale(wi->surface.surface, output->scale);
 		wl_list_insert(output->widgets.prev, &wi->link);
 	}
 }
@@ -298,7 +315,8 @@ static void output_done(void *data, struct wl_output *wl_output) {
 		output->closed = true;
 		return;
 	}
-	if (output->scale > 0) {
+	if (output->scale > 0 && wl_surface_get_version(output->bg.surface) >=
+			WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION) {
 		wl_surface_set_buffer_scale(output->bg.surface, output->scale);
 	}
 }
@@ -314,7 +332,10 @@ static void output_scale(void *data, struct wl_output *wl_output, int32_t scale)
 	}
 	output->scale = scale;
 	if (output->bg.surface) {
-		wl_surface_set_buffer_scale(output->bg.surface, scale);
+		if (wl_surface_get_version(output->bg.surface) >=
+				WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION) {
+			wl_surface_set_buffer_scale(output->bg.surface, scale);
+		}
 		if (output->bg_configured) {
 			output->bg_dirty = true;
 			output->bg_retry_at_ms = 0;
@@ -498,6 +519,9 @@ static void update_debug_stats(struct musebg_state *state, int64_t now) {
 				continue;
 			}
 			dbg->widgets++;
+			if (wi->ops && wi->ops->is_debug) {
+				continue;
+			}
 			if ((!wi->suppressed || wi->surface.needs_ack) &&
 					wi->surface.configured && wi->deadline_ms <= now) {
 				dbg->pending++;
@@ -577,7 +601,7 @@ static void process_frame(struct musebg_state *state) {
 			if (wi->deadline_ms <= now) {
 				if (!widget_instance_render(wi, state->shm, now, wall)) {
 					wi->deadline_ms = now + 50;
-				} else {
+				} else if (!(wi->ops && wi->ops->is_debug)) {
 					dbg->render_count++;
 					dbg->last_render_ms = now;
 					dbg->repainting = true;
@@ -622,11 +646,14 @@ static int run_wayland(struct musebg_state *state) {
 	}
 
 	struct wl_display *display = state->display;
-	state->sway = sway_monitor_create();
+	if (config_needs_audio(&state->config, false)) {
+		state->sway = sway_monitor_create();
+	}
+	install_signal_handlers();
 	int ret = 0;
 	state->run = true;
 
-	while (state->run) {
+	while (state->run && !stop_requested) {
 		if (wl_display_dispatch_pending(display) < 0) {
 			ret = -1;
 			break;
@@ -660,6 +687,10 @@ static int run_wayland(struct musebg_state *state) {
 			pfds[1].fd = sway_fd;
 			pfds[1].events = POLLIN;
 			nfds = 2;
+		}
+		if (stop_requested) {
+			wl_display_cancel_read(display);
+			break;
 		}
 		int pr = poll(pfds, (nfds_t)nfds, timeout);
 		if (pr < 0 && errno != EINTR) {

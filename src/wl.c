@@ -190,7 +190,11 @@ struct shm_buffer *buffer_pool_acquire(struct buffer_pool *pool, struct wl_shm *
 void shm_buffer_commit(struct shm_buffer *buf, struct wl_surface *surface) {
 	buf->busy = true;
 	wl_surface_attach(surface, buf->buffer, 0, 0);
-	wl_surface_damage_buffer(surface, 0, 0, buf->pixel_width, buf->pixel_height);
+	if (wl_surface_get_version(surface) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION) {
+		wl_surface_damage_buffer(surface, 0, 0, buf->pixel_width, buf->pixel_height);
+	} else {
+		wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
+	}
 	wl_surface_commit(surface);
 }
 

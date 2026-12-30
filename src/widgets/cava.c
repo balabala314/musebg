@@ -27,6 +27,7 @@ struct cava_state {
 	double *out;
 	double *chunk;
 	uint64_t cursor;
+	int64_t last_audio_ms;
 	double period_ms;
 	double next_due_ms;
 	cairo_pattern_t *pattern;
@@ -258,8 +259,18 @@ static void cava_render(void *state, cairo_t *cr, int width, int height,
 	if (st->next_due_ms <= 0.0) {
 		st->next_due_ms = now;
 	}
-	audio_read(st->audio, &st->cursor, st->chunk, st->spf);
-	cava_execute(st->chunk, st->spf, st->out, st->plan);
+	int n = audio_read(st->audio, &st->cursor, st->chunk, st->spf);
+	if (n > 0) {
+		st->last_audio_ms = ctx->mono_ms;
+		cava_execute(st->chunk, n, st->out, st->plan);
+	} else if (st->last_audio_ms > 0 && ctx->mono_ms - st->last_audio_ms >= 120) {
+		/* Sustained silence/pause: feed zeros so bars decay cleanly. */
+		memset(st->chunk, 0, (size_t)st->spf * sizeof(double));
+		cava_execute(st->chunk, st->spf, st->out, st->plan);
+	} else if (st->last_audio_ms > 0) {
+		/* Brief gap between capture chunks: avoid injecting zero-step clicks. */
+		cava_execute(st->chunk, 0, st->out, st->plan);
+	}
 	st->next_due_ms += st->period_ms;
 	if (st->next_due_ms <= now) {
 		/* Skip missed frames instead of bursting after a stall or hide. */

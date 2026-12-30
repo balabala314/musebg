@@ -12,11 +12,11 @@ void audio_destroy(struct musebg_audio *audio);
 int audio_rate(const struct musebg_audio *audio);
 
 /*
- * Read up to max_samples mono samples for the given consumer cursor.
- * The output is always filled with max_samples values: when no new audio is
- * available the missing samples are zero-padded, which lets visualizers decay.
+ * Read up to max_samples newly captured mono samples for the given consumer
+ * cursor and return the number of samples written to out (0 when no new audio
+ * is available).
  */
-void audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
+int audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
 		int max_samples);
 
 #endif
