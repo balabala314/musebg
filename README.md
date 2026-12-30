@@ -17,6 +17,7 @@
   - `date`：`strftime` 格式日期
   - `calendar`：月历，高亮今天，支持周起始日、跟随系统 locale
   - `image`：嵌入图片，支持 fit/fill/tile 等模式和透明度
+  - `debug`：显示 musebg 运行时信息：当前是否正在重绘、待重绘任务数、循环/渲染计数、重绘速率、组件与输出数量、sway 状态、音频状态
 - **配置驱动**：INI 风格配置文件 + swaybg 风格命令行覆盖
 - **离线预览**：`--preview out.png` 不连接 Wayland 也能渲染一帧检查布局
 - **代码级可扩展**：新增组件类型只需实现 `musebg_widget_ops` 并注册（不做插件/交互）
@@ -199,6 +200,21 @@ musebg --preview preview.png --size 1920x1080
 | `mode` | `fit` | `stretch` / `fill` / `fit` / `center` / `tile` |
 | `opacity` | `1.0` | 0~1 |
 
+#### `debug`
+
+显示 musebg 的运行时信息，用于排查布局、调度和音频问题：当前循环是否正在重绘
+（`state: repainting` / `idle`）、待重绘任务数、循环与表面渲染计数、估算的重绘速率、
+距离上次重绘的毫秒数、组件/输出数量、sway IPC 状态以及音频配置。
+
+| 属性 | 默认 | 说明 |
+| --- | --- | --- |
+| `font` | `monospace` | 字体 |
+| `font_size` | `0` | 自动适配组件高度，过宽/过高时自动缩小 |
+| `color` | `#ffffff` | 文字颜色 |
+| `align` | `left` | `left` / `center` / `right` |
+| `valign` | `top` | `top` / `middle` / `bottom` |
+| `interval` | `500` | 刷新间隔（毫秒，50~60000） |
+
 完整示例见 `config.example.conf`。
 
 ## 预览模式
@@ -233,7 +249,7 @@ src/audio.c/.h      PulseAudio/PipeWire 捕获、环形历史、测试音
 src/sway.c/.h       sway IPC 监听（检测可见工作区的平铺窗口）
 src/wl.c/.h         layer surface 封装与 shm buffer 池
 src/widget.c/.h     组件注册、容器绘制、渲染调度
-src/widgets/        cava.c、clock.c、calendar.c、image.c
+src/widgets/        cava.c、clock.c、calendar.c、image.c、debug.c
 third_party/cavacore/   来自 cava 的 FFT 核心（MIT）
 protocol/           wlr-layer-shell-unstable-v1.xml
 ```

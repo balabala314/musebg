@@ -11,9 +11,29 @@
 #include "config.h"
 #include "wl.h"
 
+/*
+ * Runtime statistics maintained by the core event loop for the debug widget.
+ * Updated in process_frame() before widgets are drawn, so the debug widget sees
+ * the state of the current loop pass.
+ */
+struct musebg_debug_stats {
+	int64_t mono_ms;        /* monotonic time of the current loop pass */
+	uint64_t loop_count;    /* number of process_frame() passes */
+	uint64_t render_count;  /* successful surface repaints */
+	int64_t last_render_ms; /* monotonic time of the latest repaint, 0 = none */
+	bool repainting;        /* the current pass has/had a repaint to perform */
+	int pending;            /* repaint jobs due in the current pass */
+	int outputs;            /* number of active outputs */
+	int widgets;            /* number of widget instances across outputs */
+	bool sway_connected;    /* sway IPC monitor is connected */
+	bool sway_tiled;        /* visible workspace has a tiled window */
+	bool audio;             /* audio capture stream was created */
+};
+
 struct musebg_host {
 	struct musebg_audio *audio;
 	const struct audio_config *audio_config;
+	struct musebg_debug_stats debug;
 };
 
 struct musebg_render_ctx {
@@ -51,6 +71,7 @@ extern const struct musebg_widget_ops clock_widget_ops;
 extern const struct musebg_widget_ops date_widget_ops;
 extern const struct musebg_widget_ops calendar_widget_ops;
 extern const struct musebg_widget_ops image_widget_ops;
+extern const struct musebg_widget_ops debug_widget_ops;
 
 struct widget_instance {
 	struct widget_config *cfg;

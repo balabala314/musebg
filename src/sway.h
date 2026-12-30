@@ -11,6 +11,7 @@ struct sway_monitor *sway_monitor_create(void);
 void sway_monitor_destroy(struct sway_monitor *monitor);
 
 int sway_monitor_fd(const struct sway_monitor *monitor);
+bool sway_monitor_connected(const struct sway_monitor *monitor);
 bool sway_monitor_has_tiled(const struct sway_monitor *monitor);
 
 int sway_monitor_timeout_ms(struct sway_monitor *monitor, int64_t now_ms);

@@ -452,11 +452,53 @@ static int compute_timeout(struct musebg_state *state, int64_t now) {
 	return timeout;
 }
 
+static void update_debug_stats(struct musebg_state *state, int64_t now) {
+	struct musebg_debug_stats *dbg = &state->host.debug;
+	dbg->mono_ms = now;
+	dbg->loop_count++;
+	dbg->outputs = 0;
+	dbg->widgets = 0;
+	dbg->pending = 0;
+	dbg->repainting = false;
+	dbg->sway_connected = sway_monitor_connected(state->sway);
+	dbg->sway_tiled = sway_monitor_has_tiled(state->sway);
+	dbg->audio = state->audio != NULL;
+
+	struct output *output;
+	wl_list_for_each(output, &state->outputs, link) {
+		if (output->closed) {
+			continue;
+		}
+		dbg->outputs++;
+		if (output->bg_dirty) {
+			dbg->pending++;
+		}
+		if (output->bg_configured && !output->widgets_created &&
+				output->width > 0 && output->height > 0) {
+			dbg->pending++;
+		}
+		struct widget_instance *wi;
+		wl_list_for_each(wi, &output->widgets, link) {
+			if (wi->closed) {
+				continue;
+			}
+			dbg->widgets++;
+			if (!wi->suppressed && wi->surface.configured &&
+					wi->deadline_ms <= now) {
+				dbg->pending++;
+			}
+		}
+	}
+	dbg->repainting = dbg->pending > 0;
+}
+
 static void process_frame(struct musebg_state *state) {
 	int64_t now = mono_ms();
 	time_t wall = time(NULL);
 	bool hide_cava = sway_monitor_has_tiled(state->sway);
 	sweep_outputs(state);
+	update_debug_stats(state, now);
+	struct musebg_debug_stats *dbg = &state->host.debug;
 
 	struct output *output;
 	wl_list_for_each(output, &state->outputs, link) {
@@ -471,6 +513,10 @@ static void process_frame(struct musebg_state *state) {
 			output->bg_dirty = false;
 			if (!render_background(state, output)) {
 				output->bg_dirty = true;
+			} else {
+				dbg->render_count++;
+				dbg->last_render_ms = now;
+				dbg->repainting = true;
 			}
 		}
 		struct widget_instance *wi, *wi_tmp;
@@ -492,6 +538,9 @@ static void process_frame(struct musebg_state *state) {
 					if (!widget_instance_clear(wi, state->shm)) {
 						wi->deadline_ms = now + 50;
 					} else {
+						dbg->render_count++;
+						dbg->last_render_ms = now;
+						dbg->repainting = true;
 						wi->suppressed = true;
 						wi->deadline_ms = INT64_MAX;
 					}
@@ -505,6 +554,10 @@ static void process_frame(struct musebg_state *state) {
 			if (wi->deadline_ms <= now) {
 				if (!widget_instance_render(wi, state->shm, now, wall)) {
 					wi->deadline_ms = now + 5;
+				} else {
+					dbg->render_count++;
+					dbg->last_render_ms = now;
+					dbg->repainting = true;
 				}
 			}
 		}
@@ -791,6 +844,7 @@ int main(int argc, char **argv) {
 	}
 	state.host.audio = state.audio;
 	state.host.audio_config = &state.config.audio;
+	state.host.debug.audio = state.audio != NULL;
 
 	int exit_code = 0;
 	if (opts.preview_path) {

@@ -12,6 +12,7 @@ static const struct musebg_widget_ops *builtin_ops[] = {
 	&date_widget_ops,
 	&calendar_widget_ops,
 	&image_widget_ops,
+	&debug_widget_ops,
 };
 
 const struct musebg_widget_ops *widget_ops_lookup(const char *type) {

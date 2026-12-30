@@ -460,6 +460,10 @@ int sway_monitor_fd(const struct sway_monitor *m) {
 	return m && m->fd >= 0 ? m->fd : -1;
 }
 
+bool sway_monitor_connected(const struct sway_monitor *m) {
+	return m && m->connected;
+}
+
 bool sway_monitor_has_tiled(const struct sway_monitor *m) {
 	return m && m->tiled;
 }

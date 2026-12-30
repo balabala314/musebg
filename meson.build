@@ -78,6 +78,7 @@ sources = files(
 	'src/widgets/calendar.c',
 	'src/widgets/cava.c',
 	'src/widgets/clock.c',
+	'src/widgets/debug.c',
 	'src/widgets/image.c',
 	'third_party/cavacore/cavacore.c',
 )
