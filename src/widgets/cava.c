@@ -191,6 +191,11 @@ static void *cava_create(const struct widget_config *cfg, struct musebg_host *ho
 		free(st);
 		return NULL;
 	}
+	/* autosens still targets a peak of 1.0, but keep headroom when the
+	 * bars are scaled down so loud peaks are not clipped at length_scale. */
+	if (st->length_scale > 0.0 && st->length_scale < 1.0) {
+		st->plan->autosens_max = 1.0 / st->length_scale;
+	}
 
 	st->period_ms = 1000.0 * (double)st->spf / (double)st->rate;
 	if (st->period_ms < 1.0) {

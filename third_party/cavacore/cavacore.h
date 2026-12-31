@@ -51,6 +51,9 @@ struct cava_plan {
     double sens;
     double framerate;
     double noise_reduction;
+    // musebg: hard ceiling for autosens output (upstream cava always clamps at 1.0).
+    // The overshoot target stays at 1.0; larger values are kept as headroom.
+    double autosens_max;
 
     fftw_plan p_bass_l, p_bass_r;
     fftw_plan p_l, p_r;
