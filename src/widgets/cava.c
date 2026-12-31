@@ -24,6 +24,8 @@ struct cava_state {
 	int spf; /* frames fed to cava per frame */
 	int rate;
 	double gap;
+	double length_scale;
+	bool length_clamp;
 	enum cava_orientation orientation;
 	uint32_t color1;
 	uint32_t color2;
@@ -125,6 +127,17 @@ static void *cava_create(const struct widget_config *cfg, struct musebg_host *ho
 	st->gap = config_prop_double(cfg, "gap", 2.0);
 	if (st->gap < 0.0) {
 		st->gap = 0.0;
+	}
+	st->length_scale = config_prop_double(cfg, "length_scale", 1.0);
+	if (st->length_scale < 0.0) {
+		st->length_scale = 0.0;
+	}
+	st->length_clamp = true;
+	const char *clamp_spec = config_prop(cfg, "length_clamp", NULL);
+	if (clamp_spec && !parse_bool(clamp_spec, &st->length_clamp)) {
+		musebg_log(MUSEBG_LOG_ERROR, "widget '%s': invalid length_clamp '%s' "
+				"(expected true or false)", cfg->name, clamp_spec);
+		st->length_clamp = true;
 	}
 
 	const char *orientation = config_prop(cfg, "orientation", "bottom");
@@ -271,11 +284,11 @@ static void draw_bars(struct cava_state *st, cairo_t *cr, int width, int height)
 	cairo_new_path(cr);
 	bool any = false;
 	for (int i = 0; i < st->bars; i++) {
-		double v = st->out[i];
+		double v = st->out[i] * st->length_scale;
 		if (!(v > 0.004)) {
 			continue;
 		}
-		if (v > 1.0) {
+		if (st->length_clamp && v > 1.0) {
 			v = 1.0;
 		}
 		double h = v * H;

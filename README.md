@@ -154,6 +154,8 @@ musebg --preview preview.png --size 1920x1080
 | `bars` | `64` | 柱子总数量（1~512）；双声道模式下会取偶数，左右各占一半 |
 | `stereo` | `true` | 双声道模式：分别分析左右声道并左右镜像展开（低频居中、高频在两侧）；`false` 为单声道混音 |
 | `gap` | `2` | 柱间距（px） |
+| `length_scale` | `1.0` | 柱长缩放因子，在最后一步乘以柱高（`1.0` 原样，小于 1 变短；仅影响显示，不影响音频分析） |
+| `length_clamp` | `true` | `true` 时柱长不超过组件高度；`false` 时不截断，超过部分可延伸进入 `padding`（仍受组件边界裁剪） |
 | `orientation` | `bottom` | `bottom` 从底部向上；`top` 从顶部向下；`center` 居中对称 |
 | `fps` | `60` | 刷新帧率 |
 | `color` | `#00ff9c` | 基础颜色（底部/近端） |
