@@ -42,6 +42,7 @@ struct musebg_audio {
 	double test_amp[TEST_BANDS];
 };
 
+/* samples holds count interleaved stereo frames (L, R, L, R, ...). */
 static void audio_append(struct musebg_audio *a, const double *samples, int count) {
 	if (count <= 0) {
 		return;
@@ -52,25 +53,28 @@ static void audio_append(struct musebg_audio *a, const double *samples, int coun
 	if (pos + first > HISTORY_SIZE) {
 		first = HISTORY_SIZE - pos;
 	}
-	memcpy(a->history + pos, samples, first * sizeof(double));
+	memcpy(a->history + pos * 2, samples, first * 2 * sizeof(double));
 	if ((size_t)count > first) {
-		memcpy(a->history, samples + first,
-				((size_t)count - first) * sizeof(double));
+		memcpy(a->history, samples + first * 2,
+				((size_t)count - first) * 2 * sizeof(double));
 	}
 	a->written += (uint64_t)count;
 	pthread_mutex_unlock(&a->lock);
 }
 
-static double test_sample(const struct musebg_audio *a, uint64_t idx) {
+static double test_sample(const struct musebg_audio *a, uint64_t idx,
+		int channel) {
 	double t = (double)idx / (double)a->rate;
 	double sum = 0.0;
+	double phase = channel ? 0.7 : 0.0;
+	double gain = channel ? 0.75 : 1.0;
 	for (int i = 0; i < TEST_BANDS; i++) {
 		double wave = 0.5 + 0.5 * sin(2.0 * M_PI * t / a->test_period[i] +
-				a->test_phase[i]);
+				a->test_phase[i] + phase);
 		double env = 0.2 + 0.8 * wave * wave;
 		sum += sin(2.0 * M_PI * a->test_freq[i] * t) * env * a->test_amp[i];
 	}
-	return sum * 3200.0;
+	return sum * 3200.0 * gain;
 }
 
 struct pulse_query {
@@ -181,10 +185,10 @@ static void *audio_thread(void *data) {
 	const int channels = 2;
 	size_t raw_count = (size_t)frames * channels;
 	int16_t *raw = malloc(raw_count * sizeof(int16_t));
-	double *mono = malloc((size_t)frames * sizeof(double));
-	if (!raw || !mono) {
+	double *stereo = malloc((size_t)frames * 2 * sizeof(double));
+	if (!raw || !stereo) {
 		free(raw);
-		free(mono);
+		free(stereo);
 		return NULL;
 	}
 
@@ -240,9 +244,10 @@ static void *audio_thread(void *data) {
 				break;
 			}
 			for (int i = 0; i < frames; i++) {
-				mono[i] = 0.5 * ((double)raw[i * 2] + (double)raw[i * 2 + 1]);
+				stereo[i * 2] = (double)raw[i * 2];
+				stereo[i * 2 + 1] = (double)raw[i * 2 + 1];
 			}
-			audio_append(a, mono, frames);
+			audio_append(a, stereo, frames);
 		}
 		pa_simple_free(s);
 		if (!atomic_load(&a->terminate)) {
@@ -251,7 +256,7 @@ static void *audio_thread(void *data) {
 	}
 
 	free(raw);
-	free(mono);
+	free(stereo);
 	return NULL;
 }
 
@@ -271,7 +276,7 @@ struct musebg_audio *audio_create(const struct audio_config *cfg) {
 		a->test_phase[i] = i * 0.9;
 		a->test_amp[i] = 1.0 / (1.0 + i * 0.12);
 	}
-	a->history = calloc(HISTORY_SIZE, sizeof(double));
+	a->history = calloc(HISTORY_SIZE * 2, sizeof(double));
 	if (!a->history) {
 		free(a->source);
 		pthread_mutex_destroy(&a->lock);
@@ -307,9 +312,9 @@ int audio_rate(const struct musebg_audio *audio) {
 	return audio && audio->rate > 0 ? audio->rate : 44100;
 }
 
-int audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
-		int max_samples) {
-	if (max_samples <= 0) {
+static int audio_read_frames(struct musebg_audio *audio, uint64_t *cursor,
+		double *out, int max_frames, bool stereo_out) {
+	if (max_frames <= 0) {
 		return 0;
 	}
 	if (!audio || audio->silent) {
@@ -317,11 +322,18 @@ int audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
 	}
 	if (audio->test) {
 		uint64_t base = *cursor;
-		for (int i = 0; i < max_samples; i++) {
-			out[i] = test_sample(audio, base + (uint64_t)i);
+		for (int i = 0; i < max_frames; i++) {
+			double l = test_sample(audio, base + (uint64_t)i, 0);
+			double r = test_sample(audio, base + (uint64_t)i, 1);
+			if (stereo_out) {
+				out[i * 2] = l;
+				out[i * 2 + 1] = r;
+			} else {
+				out[i] = 0.5 * (l + r);
+			}
 		}
-		*cursor = base + (uint64_t)max_samples;
-		return max_samples;
+		*cursor = base + (uint64_t)max_frames;
+		return max_frames;
 	}
 
 	pthread_mutex_lock(&audio->lock);
@@ -329,25 +341,46 @@ int audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
 		*cursor = audio->written;
 	}
 	uint64_t avail = audio->written - *cursor;
-	/* Drop stale samples when a consumer falls behind to keep latency low. */
-	if (avail > (uint64_t)max_samples * 3) {
-		*cursor = audio->written - (uint64_t)max_samples;
-		avail = (uint64_t)max_samples;
+	/* Drop stale frames when a consumer falls behind to keep latency low. */
+	if (avail > (uint64_t)max_frames * 3) {
+		*cursor = audio->written - (uint64_t)max_frames;
+		avail = (uint64_t)max_frames;
 	}
-	int n = avail < (uint64_t)max_samples ? (int)avail : max_samples;
+	int n = avail < (uint64_t)max_frames ? (int)avail : max_frames;
 	if (n > 0) {
-		size_t pos = (size_t)(*cursor & HISTORY_MASK);
-		size_t first = (size_t)n;
-		if (pos + first > HISTORY_SIZE) {
-			first = HISTORY_SIZE - pos;
-		}
-		memcpy(out, audio->history + pos, first * sizeof(double));
-		if ((size_t)n > first) {
-			memcpy(out + first, audio->history,
-					((size_t)n - first) * sizeof(double));
+		if (stereo_out) {
+			size_t pos = (size_t)(*cursor & HISTORY_MASK);
+			size_t first = (size_t)n;
+			if (pos + first > HISTORY_SIZE) {
+				first = HISTORY_SIZE - pos;
+			}
+			memcpy(out, audio->history + pos * 2,
+					first * 2 * sizeof(double));
+			if ((size_t)n > first) {
+				memcpy(out + first * 2, audio->history,
+						((size_t)n - first) * 2 * sizeof(double));
+			}
+		} else {
+			uint64_t start = *cursor;
+			for (int i = 0; i < n; i++) {
+				size_t pos = (size_t)((start + (uint64_t)i) & HISTORY_MASK);
+				double l = audio->history[pos * 2];
+				double r = audio->history[pos * 2 + 1];
+				out[i] = 0.5 * (l + r);
+			}
 		}
 		*cursor += (uint64_t)n;
 	}
 	pthread_mutex_unlock(&audio->lock);
 	return n;
+}
+
+int audio_read(struct musebg_audio *audio, uint64_t *cursor, double *out,
+		int max_samples) {
+	return audio_read_frames(audio, cursor, out, max_samples, false);
+}
+
+int audio_read_stereo(struct musebg_audio *audio, uint64_t *cursor, double *out,
+		int max_frames) {
+	return audio_read_frames(audio, cursor, out, max_frames, true);
 }

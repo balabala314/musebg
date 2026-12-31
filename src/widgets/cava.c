@@ -3,6 +3,7 @@
 #include "render.h"
 #include "widget.h"
 
+#include <stdbool.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,16 +17,19 @@ enum cava_orientation {
 struct cava_state {
 	struct cava_plan *plan;
 	struct musebg_audio *audio;
-	int bars;
+	int bars; /* total bars displayed */
+	int channels; /* 1 (mono) or 2 (stereo, mirrored) */
+	int channel_bars; /* bars per channel fed to cava */
 	int fps;
-	int spf; /* samples fed to cava per frame */
+	int spf; /* frames fed to cava per frame */
 	int rate;
 	double gap;
 	enum cava_orientation orientation;
 	uint32_t color1;
 	uint32_t color2;
-	double *out;
-	double *chunk;
+	double *out; /* display values, st->bars entries */
+	double *raw; /* cava_execute output, channel_bars * channels */
+	double *chunk; /* spf * channels samples */
 	uint64_t cursor;
 	int64_t last_audio_ms;
 	double period_ms;
@@ -42,6 +46,39 @@ static void color_components(uint32_t rgba, double *r, double *g, double *b, dou
 	*a = (rgba & 0xFF) / 255.0;
 }
 
+static bool parse_bool(const char *value, bool *out) {
+	if (!value) {
+		return false;
+	}
+	if (strcmp(value, "1") == 0 || strcmp(value, "true") == 0 ||
+			strcmp(value, "yes") == 0 || strcmp(value, "on") == 0) {
+		*out = true;
+		return true;
+	}
+	if (strcmp(value, "0") == 0 || strcmp(value, "false") == 0 ||
+			strcmp(value, "no") == 0 || strcmp(value, "off") == 0) {
+		*out = false;
+		return true;
+	}
+	return false;
+}
+
+static void assemble_bars(struct cava_state *st) {
+	if (st->channels == 2) {
+		const double *left = st->raw;
+		const double *right = st->raw + st->channel_bars;
+		int half = st->channel_bars;
+		/* Mirror cava's default stereo layout: low frequencies at the
+		 * center, high frequencies at both outer edges. */
+		for (int i = 0; i < half; i++) {
+			st->out[i] = left[half - 1 - i];
+			st->out[half + i] = right[i];
+		}
+	} else {
+		memcpy(st->out, st->raw, (size_t)st->bars * sizeof(double));
+	}
+}
+
 static void *cava_create(const struct widget_config *cfg, struct musebg_host *host) {
 	struct cava_state *st = calloc(1, sizeof(*st));
 	if (!st) {
@@ -56,6 +93,23 @@ static void *cava_create(const struct widget_config *cfg, struct musebg_host *ho
 	} else if (st->bars > 512) {
 		st->bars = 512;
 	}
+	bool stereo = true;
+	const char *stereo_spec = config_prop(cfg, "stereo", NULL);
+	if (stereo_spec && !parse_bool(stereo_spec, &stereo)) {
+		musebg_log(MUSEBG_LOG_ERROR, "widget '%s': invalid stereo '%s' "
+				"(expected true or false)", cfg->name, stereo_spec);
+		stereo = true;
+	}
+	st->channels = stereo ? 2 : 1;
+	if (st->channels == 2) {
+		/* Stereo needs an even number of bars: one half per channel. */
+		if (st->bars < 2) {
+			st->bars = 2;
+		} else if (st->bars % 2 != 0) {
+			st->bars--;
+		}
+	}
+	st->channel_bars = st->bars / st->channels;
 	st->fps = config_prop_int(cfg, "fps", 60);
 	if (st->fps < 1) {
 		st->fps = 1;
@@ -109,8 +163,8 @@ static void *cava_create(const struct widget_config *cfg, struct musebg_host *ho
 	int high = ac ? ac->high_cutoff : 10000;
 	int scaling = ac ? ac->scaling : CAVA_SCALING_LINEAR;
 
-	st->plan = cava_init(st->bars, (unsigned int)st->rate, 1, autosens, noise,
-			low, high, scaling);
+	st->plan = cava_init(st->channel_bars, (unsigned int)st->rate, st->channels,
+			autosens, noise, low, high, scaling);
 	if (!st->plan) {
 		musebg_log(MUSEBG_LOG_ERROR, "widget '%s': cava_init failed",
 				cfg->name);
@@ -130,11 +184,14 @@ static void *cava_create(const struct widget_config *cfg, struct musebg_host *ho
 		st->period_ms = 1.0;
 	}
 	st->out = calloc((size_t)st->bars, sizeof(double));
-	st->chunk = calloc((size_t)st->spf, sizeof(double));
-	if (!st->out || !st->chunk) {
+	st->raw = calloc((size_t)st->channel_bars * (size_t)st->channels,
+			sizeof(double));
+	st->chunk = calloc((size_t)st->spf * (size_t)st->channels, sizeof(double));
+	if (!st->out || !st->raw || !st->chunk) {
 		cava_destroy(st->plan);
 		free(st->plan);
 		free(st->out);
+		free(st->raw);
 		free(st->chunk);
 		free(st);
 		return NULL;
@@ -155,6 +212,7 @@ static void cava_destroy_state(void *state) {
 		cairo_pattern_destroy(st->pattern);
 	}
 	free(st->out);
+	free(st->raw);
 	free(st->chunk);
 	free(st);
 }
@@ -259,18 +317,24 @@ static void cava_render(void *state, cairo_t *cr, int width, int height,
 	if (st->next_due_ms <= 0.0) {
 		st->next_due_ms = now;
 	}
-	int n = audio_read(st->audio, &st->cursor, st->chunk, st->spf);
+	int n;
+	if (st->channels == 2) {
+		n = audio_read_stereo(st->audio, &st->cursor, st->chunk, st->spf);
+	} else {
+		n = audio_read(st->audio, &st->cursor, st->chunk, st->spf);
+	}
 	if (n > 0) {
 		st->last_audio_ms = ctx->mono_ms;
-		cava_execute(st->chunk, n, st->out, st->plan);
+		cava_execute(st->chunk, n * st->channels, st->raw, st->plan);
 	} else if (st->last_audio_ms > 0 && ctx->mono_ms - st->last_audio_ms >= 120) {
 		/* Sustained silence/pause: feed zeros so bars decay cleanly. */
-		memset(st->chunk, 0, (size_t)st->spf * sizeof(double));
-		cava_execute(st->chunk, st->spf, st->out, st->plan);
+		memset(st->chunk, 0, (size_t)st->spf * (size_t)st->channels * sizeof(double));
+		cava_execute(st->chunk, st->spf * st->channels, st->raw, st->plan);
 	} else if (st->last_audio_ms > 0) {
 		/* Brief gap between capture chunks: avoid injecting zero-step clicks. */
-		cava_execute(st->chunk, 0, st->out, st->plan);
+		cava_execute(st->chunk, 0, st->raw, st->plan);
 	}
+	assemble_bars(st);
 	st->next_due_ms += st->period_ms;
 	if (st->next_due_ms <= now) {
 		/* Skip missed frames instead of bursting after a stall or hide. */
