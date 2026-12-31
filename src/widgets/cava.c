@@ -25,7 +25,6 @@ struct cava_state {
 	int rate;
 	double gap;
 	double length_scale;
-	bool length_clamp;
 	enum cava_orientation orientation;
 	uint32_t color1;
 	uint32_t color2;
@@ -132,13 +131,6 @@ static void *cava_create(const struct widget_config *cfg, struct musebg_host *ho
 	if (st->length_scale < 0.0) {
 		st->length_scale = 0.0;
 	}
-	st->length_clamp = true;
-	const char *clamp_spec = config_prop(cfg, "length_clamp", NULL);
-	if (clamp_spec && !parse_bool(clamp_spec, &st->length_clamp)) {
-		musebg_log(MUSEBG_LOG_ERROR, "widget '%s': invalid length_clamp '%s' "
-				"(expected true or false)", cfg->name, clamp_spec);
-		st->length_clamp = true;
-	}
 
 	const char *orientation = config_prop(cfg, "orientation", "bottom");
 	if (strcmp(orientation, "top") == 0) {
@@ -191,11 +183,13 @@ static void *cava_create(const struct widget_config *cfg, struct musebg_host *ho
 		free(st);
 		return NULL;
 	}
-	/* autosens still targets a peak of 1.0, but keep headroom when the
-	 * bars are scaled down so loud peaks are not clipped at length_scale. */
-	if (st->length_scale > 0.0 && st->length_scale < 1.0) {
-		st->plan->autosens_max = 1.0 / st->length_scale;
+	if (st->length_scale > 0.0) {
+		st->plan->scale_target = st->length_scale;
+		/* Keep autosens convergence scale-invariant: with the overshoot
+		 * threshold at length_scale, the initial sens must scale too. */
+		st->plan->sens = st->length_scale;
 	}
+
 
 	st->period_ms = 1000.0 * (double)st->spf / (double)st->rate;
 	if (st->period_ms < 1.0) {
@@ -288,12 +282,15 @@ static void draw_bars(struct cava_state *st, cairo_t *cr, int width, int height)
 
 	cairo_new_path(cr);
 	bool any = false;
+	if (st->length_scale <= 0.0) {
+		return;
+	}
 	for (int i = 0; i < st->bars; i++) {
-		double v = st->out[i] * st->length_scale;
+		double v = st->out[i];
 		if (!(v > 0.004)) {
 			continue;
 		}
-		if (st->length_clamp && v > 1.0) {
+		if (v > 1.0) {
 			v = 1.0;
 		}
 		double h = v * H;

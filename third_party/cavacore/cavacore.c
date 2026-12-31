@@ -107,7 +107,7 @@ struct cava_plan *cava_init(int number_of_bars, unsigned int rate, int channels,
     p->frame_skip = 1;
     p->noise_reduction = noise_reduction;
     p->scaling_mode = scaling_mode;
-    p->autosens_max = 1.0;
+    p->scale_target = 1.0;
 
     int fftw_flag = FFTW_MEASURE;
 #ifdef __ANDROID__
@@ -441,6 +441,10 @@ void cava_execute(double *cava_in, int new_samples, double *cava_out, struct cav
         for (int n = 0; n < p->number_of_bars * p->audio_channels; n++) {
             cava_out[n] *= p->sens;
         }
+    } else {
+        for (int n = 0; n < p->number_of_bars * p->audio_channels; n++) {
+            cava_out[n] *= p->scale_target;
+        }
     }
     // process [smoothing]
     int overshoot = 0;
@@ -472,10 +476,10 @@ void cava_execute(double *cava_in, int new_samples, double *cava_out, struct cav
         p->cava_mem[n] = cava_out[n];
         if (p->autosens) {
             // check if we overshoot target height
-            if (cava_out[n] > 1.0) {
+            if (cava_out[n] > p->scale_target) {
                 overshoot = 1;
-                if (cava_out[n] > p->autosens_max)
-                    cava_out[n] = p->autosens_max;
+                // musebg: do not clamp the output; values above the autosens
+                // target are kept as headroom and limited at draw time.
             }
         }
     }
